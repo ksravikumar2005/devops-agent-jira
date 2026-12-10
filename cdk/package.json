@@ -1,7 +1,7 @@
 {
   "name": "devops-agent-jira-cdk",
   "version": "1.0.0",
-  "description": "AWS CDK stack for AWS DevOps Agent to Jira EventBridge Integration",
+  "description": "AWS CDK stack for AWS Ops Agent to Jira EventBridge Integration",
   "bin": {
     "devops-agent-jira-cdk": "bin/cdk.js"
   },

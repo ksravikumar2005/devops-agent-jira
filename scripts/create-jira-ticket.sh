@@ -9,8 +9,8 @@
 #   or from environment variables (JIRA_URL, JIRA_EMAIL, JIRA_TOKEN, JIRA_PROJECT).
 #
 # Labels:
-#   Includes 'aws-devops-agent' so that if your webhook is configured,
-#   AWS DevOps Agent will immediately begin an autonomous investigation!
+#   Includes 'aws-ops-agent' so that if your webhook is configured,
+#   AWS Ops Agent will immediately begin an autonomous investigation!
 # ==============================================================================
 
 set -eo pipefail
@@ -76,7 +76,7 @@ echo -e "  User Email:       ${BOLD}${JIRA_EMAIL}${NC}"
 echo -e "  Project Key:      ${BOLD}${JIRA_PROJECT}${NC}"
 echo -e "  Issue Type:       ${BOLD}${JIRA_ISSUE_TYPE}${NC}"
 echo -e "  Summary:          ${BOLD}${SUMMARY}${NC}"
-echo -e "  Auto-Trigger:     ${GREEN}Label 'aws-devops-agent' attached${NC}\n"
+echo -e "  Auto-Trigger:     ${GREEN}Label 'aws-ops-agent' attached${NC}\n"
 
 # Verify project issue types to prevent invalid issue type errors
 PROJ_INFO=$(curl -s -L --connect-timeout 10 -u "${JIRA_EMAIL}:${JIRA_TOKEN}" -H "Accept: application/json" "${JIRA_URL}/rest/api/3/project/${JIRA_PROJECT}" 2>/dev/null || echo "{}")
@@ -118,7 +118,7 @@ PAYLOAD=$(jq -n \
       },
       issuetype: { name: $issueType },
       priority: { name: "High" },
-      labels: ["aws-devops-agent", "incident-management", "alert"]
+      labels: ["aws-ops-agent", "incident-management", "alert"]
     }
   }')
 
@@ -161,10 +161,10 @@ if [ "$HTTP_CODE" = "201" ] && [ -n "$ISSUE_KEY" ]; then
     echo -e "  Direct Issue Link: ${BLUE}${BOLD}${JIRA_URL}/browse/${ISSUE_KEY}${NC}"
     echo -e "  Project:           ${BOLD}${JIRA_PROJECT}${NC}"
     echo -e "  Summary:           ${BOLD}${SUMMARY}${NC}"
-    echo -e "  Labels:            aws-devops-agent, incident-management, alert"
+    echo -e "  Labels:            aws-ops-agent, incident-management, alert"
     echo -e "\n${CYAN}Bi-directional Automation Note:${NC}"
-    echo -e "  Because the 'aws-devops-agent' label is attached, your Jira Webhook will"
-    echo -e "  notify AWS DevOps Agent to autonomously start diagnostic analysis!"
+    echo -e "  Because the 'aws-ops-agent' label is attached, your Jira Webhook will"
+    echo -e "  notify AWS Ops Agent to autonomously start diagnostic analysis!"
     echo -e "======================================================================\n"
 else
     echo -e "\n${RED}[ERROR] Failed to create Jira issue (HTTP ${HTTP_CODE}):${NC}"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Post Complete Root Cause Analysis (RCA) and Recommendations from AWS DevOps Agent to Jira
-Directly queries AWS DevOps Agent APIs (get-backlog-task, list-recommendations, list-journal-records)
+Post Complete Root Cause Analysis (RCA) and Recommendations from AWS Ops Agent to Jira
+Directly queries AWS Ops Agent APIs (get-backlog-task, list-recommendations, list-journal-records)
 and publishes the rich findings to the mapped Jira issue.
 """
 
@@ -21,9 +21,9 @@ if LAMBDA_DIR not in sys.path:
 from jira_client import JiraClient, ADFBuilder
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Fetch full RCA from AWS DevOps Agent and post to Jira.")
-    parser.add_argument("--task-id", default="1e747222-2846-4d8e-8c17-52fde631dae6", help="AWS DevOps Agent Task ID")
-    parser.add_argument("--space-id", default="3f1e5f09-659d-4073-a7a5-2b5ca9e633bd", help="DevOps Agent Space ID")
+    parser = argparse.ArgumentParser(description="Fetch full RCA from AWS Ops Agent and post to Jira.")
+    parser.add_argument("--task-id", default="1e747222-2846-4d8e-8c17-52fde631dae6", help="AWS Ops Agent Task ID")
+    parser.add_argument("--space-id", default="3f1e5f09-659d-4073-a7a5-2b5ca9e633bd", help="Ops Agent Space ID")
     parser.add_argument("--region", default="us-east-1", help="AWS Region")
     parser.add_argument("--issue-key", help="Jira Issue Key (e.g. KAN-1). Auto-discovered from DynamoDB if omitted.")
     parser.add_argument("--secret-name", default="devops-agent/jira-credentials", help="Secrets Manager Secret Name")
@@ -60,7 +60,7 @@ def get_mapped_issue_key(table_name: str, task_id: str, region: str) -> Optional
 def main():
     args = parse_args()
     print("======================================================================")
-    print("      AWS DevOps Agent: Extract Full RCA & Post Directly to Jira      ")
+    print("      AWS Ops Agent: Extract Full RCA & Post Directly to Jira      ")
     print("======================================================================")
     print(f"  Target Region:   {args.region}")
     print(f"  Agent Space ID:  {args.space_id}")
@@ -82,9 +82,9 @@ def main():
         print("[ERROR] Jira Issue Key is required.")
         sys.exit(1)
 
-    # Initialize DevOps Agent Client
+    # Initialize Ops Agent Client
     devops = None
-    for name in ["devops-agent", "aidevops"]:
+    for name in ["ops-agent", "devops-agent", "aidevops"]:
         try:
             devops = boto3.client(name, region_name=args.region)
             break
@@ -92,10 +92,10 @@ def main():
             continue
 
     if not devops:
-        print("[ERROR] Could not initialize AWS DevOps Agent boto3 client.")
+        print("[ERROR] Could not initialize AWS Ops Agent boto3 client.")
         sys.exit(1)
 
-    print("\n[1/3] Querying AWS DevOps Agent Task & Journal Details...")
+    print("\n[1/3] Querying AWS Ops Agent Task & Journal Details...")
     task_resp = devops.get_backlog_task(agentSpaceId=args.space_id, taskId=args.task_id)
     task = task_resp.get("task", {})
     exec_id = task.get("executionId")
@@ -158,7 +158,7 @@ def main():
 
     if not root_cause:
         if recommendations:
-            root_cause = f"Autonomous analysis complete. AWS DevOps Agent identified {len(recommendations)} recommended remediation actions."
+            root_cause = f"Autonomous analysis complete. AWS Ops Agent identified {len(recommendations)} recommended remediation actions."
         elif journal_findings:
             root_cause = "Autonomous diagnostic investigation completed with the findings detailed below."
         else:
@@ -169,7 +169,7 @@ def main():
     # Build ADF Document for Jira
     doc = ADFBuilder.create_doc()
     doc["content"].append(ADFBuilder.panel(
-        "AWS DevOps Agent Investigation Concluded Successfully",
+        "AWS Ops Agent Investigation Concluded Successfully",
         panel_type="success"
     ))
     doc["content"].append(ADFBuilder.heading("Root Cause Analysis (RCA)", level=3))
@@ -186,7 +186,7 @@ def main():
     doc["content"].append(ADFBuilder.heading("Telemetry & Console Trace Artifacts", level=4))
     doc["content"].append(ADFBuilder.link_paragraph(
         "Examine full execution timeline, journal records, and telemetry traces in AWS:",
-        "View Completed Investigation in AWS DevOps Agent",
+        "View Completed Investigation in AWS Ops Agent",
         console_link
     ))
 

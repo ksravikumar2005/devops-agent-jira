@@ -55,7 +55,7 @@ class JiraClient:
             "Authorization": self.auth_header,
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "AWS-DevOps-Agent-Integration/1.0"
+            "User-Agent": "AWS-Ops-Agent-Integration/1.0"
         }
 
         data_bytes = None
@@ -192,7 +192,7 @@ class JiraClient:
         requested_type = issue_type or self.default_issue_type
         itype = self.resolve_issue_type(project, requested_type)
 
-        issue_labels = labels or ["aws-devops-agent", "automated-investigation"]
+        issue_labels = labels or ["aws-ops-agent", "automated-investigation"]
 
         fields: Dict[str, Any] = {
             "project": {"key": project},

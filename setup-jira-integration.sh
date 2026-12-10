@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# AWS DevOps Agent to Jira Cloud Integration - Interactive CloudShell Setup
+# AWS Ops Agent to Jira Cloud Integration - Interactive CloudShell Setup
 # ==============================================================================
-# Configures bi-directional incident management between AWS DevOps Agent
+# Configures bi-directional incident management between AWS Ops Agent
 # and Atlassian Jira Cloud:
-#   - Inbound (Jira -> DevOps Agent): Direct Jira Automation ("Send web request")
-#     to AWS DevOps Agent's built-in Webhook using Bearer API Key authentication.
+#   - Inbound (Jira -> Ops Agent): Direct Jira Automation ("Send web request")
+#     to AWS Ops Agent's built-in Webhook using Bearer API Key authentication.
 #     No public AWS Lambda Function URL is created.
-#   - Outbound (DevOps Agent -> Jira): Amazon EventBridge -> EventHandler Lambda
+#   - Outbound (Ops Agent -> Jira): Amazon EventBridge -> EventHandler Lambda
 #     -> DynamoDB correlation -> Jira Cloud REST API v3 (creates new tickets for
 #     non-Jira alerts or links updates + RCA back to originating Jira tickets).
 #
@@ -74,9 +74,9 @@ while [[ "$#" -gt 0 ]]; do
             echo ""
             echo "Supported Environment Variables:"
             echo "  AWS_REGION                    Target AWS Region (e.g. us-east-1)"
-            echo "  AGENT_SPACE_ID                AWS DevOps Agent Space ID (or AGENT_SPACE_NAME)"
-            echo "  DEVOPS_AGENT_WEBHOOK_URL      Mandatory: AWS DevOps Agent built-in Webhook URL (Capabilities > Webhooks)"
-            echo "  DEVOPS_AGENT_WEBHOOK_API_KEY  Mandatory: Bearer API Key for the AWS DevOps Agent Webhook"
+            echo "  AGENT_SPACE_ID                AWS Ops Agent Space ID (or AGENT_SPACE_NAME)"
+            echo "  OPS_AGENT_WEBHOOK_URL         Mandatory: AWS Ops Agent built-in Webhook URL (Capabilities > Webhooks)"
+            echo "  OPS_AGENT_WEBHOOK_API_KEY     Mandatory: Bearer API Key for the AWS Ops Agent Webhook"
             echo "  JIRA_SPACE_TYPE               'kanban' (Jira Software) or 'jsm' (Jira Service Management Incident response)"
             echo "  JIRA_URL                      Atlassian Jira Cloud base URL (https://<org>.atlassian.net)"
             echo "  JIRA_EMAIL                    Atlassian Admin / User Email"
@@ -97,7 +97,7 @@ done
 # Cleanup Function
 run_cleanup() {
     TARGET_REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-$(aws configure get region 2>/dev/null || echo 'us-east-1')}}"
-    echo -e "\n${YELLOW}=== [CLEANUP] Deleting AWS DevOps Agent Jira Integration Resources ===${NC}"
+    echo -e "\n${YELLOW}=== [CLEANUP] Deleting AWS Ops Agent Jira Integration Resources ===${NC}"
     echo -e "  Region:                 ${BOLD}${TARGET_REGION}${NC}"
     echo -e "  CloudFormation Stack:   ${BOLD}${STACK_NAME}${NC}"
     echo -e "  Secrets Manager Secret: ${BOLD}${SECRET_NAME}${NC}"
@@ -140,12 +140,12 @@ cat << "EOF"
 / /_\ \ | | / /\ / _ \ V / _ \ | |/ -_)/ -_) -_)  _|     | | / _/ '_ \ 
 /_/   \_\__//_/ /_/\___/\_/ \___/_|\___|\___|\___|\__|   _/ |_\__/_.__/ 
                                                         |__/          
-   AWS DevOps Agent <---> Atlassian Jira Cloud Incident Integration
+   AWS Ops Agent <---> Atlassian Jira Cloud Incident Integration
 EOF
 echo -e "${NC}"
 
-echo -e "${BOLD}Welcome to the AWS DevOps Agent to Jira Integration Setup!${NC}"
-echo -e "This wizard configures direct Jira Automation -> AWS DevOps Agent Webhook"
+echo -e "${BOLD}Welcome to the AWS Ops Agent to Jira Integration Setup!${NC}"
+echo -e "This wizard configures direct Jira Automation -> AWS Ops Agent Webhook"
 echo -e "triggers (API Key auth, zero public Lambda URLs) and EventBridge -> Jira sync.\n"
 
 # ------------------------------------------------------------------------------
@@ -191,11 +191,13 @@ export AWS_DEFAULT_REGION="$TARGET_REGION"
 export AWS_REGION="$TARGET_REGION"
 
 # ------------------------------------------------------------------------------
-# 2. DevOps Agent Space Discovery & Built-In Webhook Prerequisite (API Key)
+# 2. Ops Agent Space Discovery & Built-In Webhook Prerequisite (API Key)
 # ------------------------------------------------------------------------------
-echo -e "\n${BLUE}==> [2/6] Discovering AWS DevOps Agent Space & Built-In Webhook...${NC}"
+echo -e "\n${BLUE}==> [2/6] Discovering AWS Ops Agent Space & Built-In Webhook...${NC}"
 SPACES_JSON="{}"
-if aws devops-agent list-agent-spaces --region "$TARGET_REGION" &>/dev/null; then
+if aws ops-agent list-agent-spaces --region "$TARGET_REGION" &>/dev/null; then
+    SPACES_JSON=$(aws ops-agent list-agent-spaces --region "$TARGET_REGION" --output json 2>/dev/null || echo "{}")
+elif aws devops-agent list-agent-spaces --region "$TARGET_REGION" &>/dev/null; then
     SPACES_JSON=$(aws devops-agent list-agent-spaces --region "$TARGET_REGION" --output json 2>/dev/null || echo "{}")
 elif aws aidevops list-agent-spaces --region "$TARGET_REGION" &>/dev/null; then
     SPACES_JSON=$(aws aidevops list-agent-spaces --region "$TARGET_REGION" --output json 2>/dev/null || echo "{}")
@@ -224,7 +226,7 @@ resolve_space_id() {
 USER_SPACE_INPUT="${AGENT_SPACE_ID:-${AGENT_SPACE_NAME:-}}"
 
 if [ "$NUM_SPACES" -gt 0 ] 2>/dev/null; then
-    echo -e "  Found active DevOps Agent Space(s) in ${TARGET_REGION}:"
+    echo -e "  Found active Ops Agent Space(s) in ${TARGET_REGION}:"
     echo "$SPACES_JSON" | jq -r '.agentSpaces[] | "    - \(.name)  (ID: \(.agentSpaceId))"'
 fi
 
@@ -243,71 +245,71 @@ else
         read -rp "Enter Agent Space Name or Space ID [${DEFAULT_DISPLAY}]: " INPUT_SPACE
         CHOSEN_SPACE="${INPUT_SPACE:-$DEFAULT_DISPLAY}"
         AGENT_SPACE_ID=$(resolve_space_id "$CHOSEN_SPACE")
-        echo -e "  ${GREEN}[OK] Using DevOps Agent Space ID: ${BOLD}${AGENT_SPACE_ID}${NC}"
+        echo -e "  ${GREEN}[OK] Using Ops Agent Space ID: ${BOLD}${AGENT_SPACE_ID}${NC}"
     else
         DEFAULT_SPACE="${USER_SPACE_INPUT:-3f1e5f09-659d-4073-a7a5-2b5ca9e633bd}"
-        echo -e "  ${YELLOW}No DevOps Agent Space auto-detected via CLI.${NC}"
-        read -rp "Enter your AWS DevOps Agent Space Name or ID [${DEFAULT_SPACE}]: " INPUT_SPACE
+        echo -e "  ${YELLOW}No Ops Agent Space auto-detected via CLI.${NC}"
+        read -rp "Enter your AWS Ops Agent Space Name or ID [${DEFAULT_SPACE}]: " INPUT_SPACE
         CHOSEN_SPACE="${INPUT_SPACE:-$DEFAULT_SPACE}"
         AGENT_SPACE_ID=$(resolve_space_id "$CHOSEN_SPACE")
         echo -e "  ${GREEN}[OK] Configured Agent Space ID: ${BOLD}${AGENT_SPACE_ID}${NC}"
     fi
 fi
 
-# Mandatory Prerequisite: AWS DevOps Agent Built-In Webhook (API Key / Bearer Auth)
+# Mandatory Prerequisite: AWS Ops Agent Built-In Webhook (API Key / Bearer Auth)
 EXISTING_SECRET_JSON="{}"
 if aws secretsmanager describe-secret --secret-id "$SECRET_NAME" --region "$TARGET_REGION" &>/dev/null; then
     EXISTING_SECRET_JSON=$(aws secretsmanager get-secret-value --secret-id "$SECRET_NAME" --region "$TARGET_REGION" --query "SecretString" --output text 2>/dev/null || echo "{}")
 fi
 
-EXISTING_DA_WEBHOOK_URL=$(echo "$EXISTING_SECRET_JSON" | jq -r '.devops_agent_webhook_url // empty' 2>/dev/null || echo "")
-EXISTING_DA_WEBHOOK_KEY=$(echo "$EXISTING_SECRET_JSON" | jq -r '.devops_agent_webhook_api_key // .devops_agent_webhook_secret // empty' 2>/dev/null || echo "")
+EXISTING_DA_WEBHOOK_URL=$(echo "$EXISTING_SECRET_JSON" | jq -r '.ops_agent_webhook_url // .devops_agent_webhook_url // empty' 2>/dev/null || echo "")
+EXISTING_DA_WEBHOOK_KEY=$(echo "$EXISTING_SECRET_JSON" | jq -r '.ops_agent_webhook_api_key // .devops_agent_webhook_api_key // .devops_agent_webhook_secret // empty' 2>/dev/null || echo "")
 
-DEVOPS_AGENT_WEBHOOK_URL="${DEVOPS_AGENT_WEBHOOK_URL:-$EXISTING_DA_WEBHOOK_URL}"
-DEVOPS_AGENT_WEBHOOK_API_KEY="${DEVOPS_AGENT_WEBHOOK_API_KEY:-${DEVOPS_AGENT_WEBHOOK_SECRET:-$EXISTING_DA_WEBHOOK_KEY}}"
+OPS_AGENT_WEBHOOK_URL="${OPS_AGENT_WEBHOOK_URL:-${DEVOPS_AGENT_WEBHOOK_URL:-$EXISTING_DA_WEBHOOK_URL}}"
+OPS_AGENT_WEBHOOK_API_KEY="${OPS_AGENT_WEBHOOK_API_KEY:-${DEVOPS_AGENT_WEBHOOK_API_KEY:-${DEVOPS_AGENT_WEBHOOK_SECRET:-$EXISTING_DA_WEBHOOK_KEY}}}"
 
-echo -e "\n  ${CYAN}Configure AWS DevOps Agent Built-In Webhook (Mandatory Prerequisite):${NC}"
-echo -e "  Create this in AWS Console: AWS DevOps Agent > Agent Space (${AGENT_SPACE_ID}) > Capabilities > Webhooks."
+echo -e "\n  ${CYAN}Configure AWS Ops Agent Built-In Webhook (Mandatory Prerequisite):${NC}"
+echo -e "  Create this in AWS Console: AWS Ops Agent > Agent Space (${AGENT_SPACE_ID}) > Capabilities > Webhooks."
 echo -e "  Select 'API Key' authentication (Jira Automation calls this webhook directly using Authorization: Bearer <API_KEY>)."
 
 if [ "$NON_INTERACTIVE" = true ]; then
-    if [ -z "$DEVOPS_AGENT_WEBHOOK_URL" ] || [ -z "$DEVOPS_AGENT_WEBHOOK_API_KEY" ]; then
-        echo -e "${RED}[ERROR] Non-interactive mode requires DEVOPS_AGENT_WEBHOOK_URL and DEVOPS_AGENT_WEBHOOK_API_KEY.${NC}"
+    if [ -z "$OPS_AGENT_WEBHOOK_URL" ] || [ -z "$OPS_AGENT_WEBHOOK_API_KEY" ]; then
+        echo -e "${RED}[ERROR] Non-interactive mode requires OPS_AGENT_WEBHOOK_URL and OPS_AGENT_WEBHOOK_API_KEY.${NC}"
         echo -e "Missing mandatory prerequisite variables:"
-        [ -z "$DEVOPS_AGENT_WEBHOOK_URL" ] && echo "  - DEVOPS_AGENT_WEBHOOK_URL (from AWS DevOps Agent > Agent Space > Capabilities > Webhooks)"
-        [ -z "$DEVOPS_AGENT_WEBHOOK_API_KEY" ] && echo "  - DEVOPS_AGENT_WEBHOOK_API_KEY (Bearer API Key for your DevOps Agent Webhook)"
+        [ -z "$OPS_AGENT_WEBHOOK_URL" ] && echo "  - OPS_AGENT_WEBHOOK_URL (from AWS Ops Agent > Agent Space > Capabilities > Webhooks)"
+        [ -z "$OPS_AGENT_WEBHOOK_API_KEY" ] && echo "  - OPS_AGENT_WEBHOOK_API_KEY (Bearer API Key for your Ops Agent Webhook)"
         exit 1
     fi
-    if [[ ! "$DEVOPS_AGENT_WEBHOOK_URL" =~ ^https:// ]]; then
-        echo -e "${RED}[ERROR] DEVOPS_AGENT_WEBHOOK_URL must start with https://${NC}"
+    if [[ ! "$OPS_AGENT_WEBHOOK_URL" =~ ^https:// ]]; then
+        echo -e "${RED}[ERROR] OPS_AGENT_WEBHOOK_URL must start with https://${NC}"
         exit 1
     fi
 else
     while true; do
-        read -rp "AWS DevOps Agent Webhook URL (required, https://...) [${DEVOPS_AGENT_WEBHOOK_URL}]: " INPUT_DA_URL
-        DEVOPS_AGENT_WEBHOOK_URL="${INPUT_DA_URL:-$DEVOPS_AGENT_WEBHOOK_URL}"
-        if [[ "$DEVOPS_AGENT_WEBHOOK_URL" =~ ^https:// ]]; then
+        read -rp "AWS Ops Agent Webhook URL (required, https://...) [${OPS_AGENT_WEBHOOK_URL}]: " INPUT_DA_URL
+        OPS_AGENT_WEBHOOK_URL="${INPUT_DA_URL:-$OPS_AGENT_WEBHOOK_URL}"
+        if [[ "$OPS_AGENT_WEBHOOK_URL" =~ ^https:// ]]; then
             break
         fi
-        echo -e "  ${RED}[REQUIRED] Please enter a valid https:// AWS DevOps Agent Webhook URL from Capabilities > Webhooks.${NC}"
-        DEVOPS_AGENT_WEBHOOK_URL=""
+        echo -e "  ${RED}[REQUIRED] Please enter a valid https:// AWS Ops Agent Webhook URL from Capabilities > Webhooks.${NC}"
+        OPS_AGENT_WEBHOOK_URL=""
     done
 
     while true; do
-        if [ -n "$DEVOPS_AGENT_WEBHOOK_API_KEY" ]; then
-            read -s -rp "AWS DevOps Agent Webhook API Key [press Enter to keep existing]: " INPUT_DA_KEY
+        if [ -n "$OPS_AGENT_WEBHOOK_API_KEY" ]; then
+            read -s -rp "AWS Ops Agent Webhook API Key [press Enter to keep existing]: " INPUT_DA_KEY
             echo ""
-            DEVOPS_AGENT_WEBHOOK_API_KEY="${INPUT_DA_KEY:-$DEVOPS_AGENT_WEBHOOK_API_KEY}"
+            OPS_AGENT_WEBHOOK_API_KEY="${INPUT_DA_KEY:-$OPS_AGENT_WEBHOOK_API_KEY}"
         else
-            read -s -rp "AWS DevOps Agent Webhook API Key (required): " DEVOPS_AGENT_WEBHOOK_API_KEY
+            read -s -rp "AWS Ops Agent Webhook API Key (required): " OPS_AGENT_WEBHOOK_API_KEY
             echo ""
         fi
-        if [ -n "$DEVOPS_AGENT_WEBHOOK_API_KEY" ]; then
+        if [ -n "$OPS_AGENT_WEBHOOK_API_KEY" ]; then
             break
         fi
-        echo -e "  ${RED}[REQUIRED] An AWS DevOps Agent Webhook API Key is required before continuing.${NC}"
+        echo -e "  ${RED}[REQUIRED] An AWS Ops Agent Webhook API Key is required before continuing.${NC}"
     done
-    echo -e "  ${GREEN}[OK] Configured AWS DevOps Agent Built-In Webhook (API Key auth).${NC}"
+    echo -e "  ${GREEN}[OK] Configured AWS Ops Agent Built-In Webhook (API Key auth).${NC}"
 fi
 
 # ------------------------------------------------------------------------------
@@ -320,7 +322,7 @@ echo -e "\n  ${CYAN}Select your Jira Space Template:${NC}"
 echo -e "    ${BOLD}1) Jira Software (Kanban)${NC} - Fastest setup"
 echo -e "       - Uses standard Jira Software board (To Do -> In Progress -> Done)."
 echo -e "       - Uses Task/Bug work types and standard comments."
-echo -e "       - Jira Automation triggers on label 'aws-devops-agent' or comment '/investigate'."
+echo -e "       - Jira Automation triggers on label 'aws-ops-agent' or comment '/investigate'."
 echo -e ""
 echo -e "    ${BOLD}2) Jira Service Management (Incident response)${NC} - Dedicated SRE / ITSM"
 echo -e "       - Uses '[System] Incident' / 'Incident' work type and ITSM workflow (Investigating / Work in progress)."
@@ -492,7 +494,7 @@ done
 # ------------------------------------------------------------------------------
 # 4. Provision Secrets Manager Secret
 # ------------------------------------------------------------------------------
-echo -e "\n${BLUE}==> [4/6] Storing Jira & DevOps Agent Webhook Credentials in AWS Secrets Manager...${NC}"
+echo -e "\n${BLUE}==> [4/6] Storing Jira & Ops Agent Webhook Credentials in AWS Secrets Manager...${NC}"
 
 SECRET_PAYLOAD=$(jq -n \
   --arg url "$JIRA_URL" \
@@ -501,8 +503,8 @@ SECRET_PAYLOAD=$(jq -n \
   --arg proj "$JIRA_PROJECT" \
   --arg itype "$JIRA_ISSUE_TYPE" \
   --arg stype "$JIRA_SPACE_TYPE" \
-  --arg da_url "$DEVOPS_AGENT_WEBHOOK_URL" \
-  --arg da_key "$DEVOPS_AGENT_WEBHOOK_API_KEY" \
+  --arg oa_url "$OPS_AGENT_WEBHOOK_URL" \
+  --arg oa_key "$OPS_AGENT_WEBHOOK_API_KEY" \
   '{
     jira_base_url: $url,
     jira_user_email: $email,
@@ -510,9 +512,9 @@ SECRET_PAYLOAD=$(jq -n \
     jira_project_key: $proj,
     jira_issue_type: $itype,
     jira_space_type: $stype,
-    devops_agent_webhook_url: $da_url,
-    devops_agent_webhook_auth_type: "api_key",
-    devops_agent_webhook_api_key: $da_key
+    ops_agent_webhook_url: $oa_url,
+    ops_agent_webhook_auth_type: "api_key",
+    ops_agent_webhook_api_key: $oa_key
   }')
 
 if aws secretsmanager describe-secret --secret-id "$SECRET_NAME" --region "$TARGET_REGION" &>/dev/null; then
@@ -526,7 +528,7 @@ else
     echo -e "  Creating new secret '${SECRET_NAME}'..."
     aws secretsmanager create-secret \
         --name "$SECRET_NAME" \
-        --description "Jira Cloud and AWS DevOps Agent credentials for EventBridge Integration" \
+        --description "Jira Cloud and AWS Ops Agent credentials for EventBridge Integration" \
         --secret-string "$SECRET_PAYLOAD" \
         --region "$TARGET_REGION" > /dev/null
     echo -e "  ${GREEN}[OK] Secret created successfully.${NC}"
@@ -576,14 +578,14 @@ echo -e "  ${GREEN}[OK] EventHandler Lambda updated and active.${NC}"
 # ------------------------------------------------------------------------------
 echo -e "\n${BLUE}==> [6/6] End-to-End Integration Verification${NC}"
 echo -e "Choose an automated scenario to verify the live integration:\n"
-echo -e "  ${BOLD}1) Outbound: Trigger REAL Investigation in AWS DevOps Agent${NC}"
-echo -e "     Creates an authentic backlog task in your DevOps Agent Space using AWS CLI."
-echo -e "     DevOps Agent starts analyzing, emits native 'aws.aidevops' to EventBridge,"
+echo -e "  ${BOLD}1) Outbound: Trigger REAL Investigation in AWS Ops Agent${NC}"
+echo -e "     Creates an authentic backlog task in your Ops Agent Space using AWS CLI."
+echo -e "     Ops Agent starts analyzing, emits native 'aws.aidevops' to EventBridge,"
 echo -e "     creates a live Jira ticket in ${BOLD}${JIRA_PROJECT}${NC}, and posts diagnostic updates & RCA."
 echo -e ""
-echo -e "  ${BOLD}2) Inbound: Create Incident in Jira & Send Directly to AWS DevOps Agent Webhook${NC}"
+echo -e "  ${BOLD}2) Inbound: Create Incident in Jira & Send Directly to AWS Ops Agent Webhook${NC}"
 echo -e "     Creates a new live incident ticket in Jira (${BOLD}${JIRA_PROJECT}${NC}) via REST API,"
-echo -e "     sends the Ops Agent incident JSON directly to your AWS DevOps Agent Webhook"
+echo -e "     sends the Ops Agent incident JSON directly to your AWS Ops Agent Webhook"
 echo -e "     using Bearer API Key auth, and verifies EventHandler correlates updates back to Jira."
 echo -e ""
 echo -e "  ${BOLD}3) Skip Verification${NC} (Complete setup directly)\n"
@@ -598,11 +600,13 @@ fi
 
 if [ "$TEST_CHOICE" = "1" ]; then
     echo -e "\n${CYAN}======================================================================${NC}"
-    echo -e "${BOLD} Scenario 1: Triggering Real Investigation in AWS DevOps Agent       ${NC}"
+    echo -e "${BOLD} Scenario 1: Triggering Real Investigation in AWS Ops Agent       ${NC}"
     echo -e "${CYAN}======================================================================${NC}"
 
     CLI_BIN="aws devops-agent"
-    if ! aws devops-agent help &>/dev/null && aws aidevops help &>/dev/null; then
+    if aws ops-agent help &>/dev/null; then
+        CLI_BIN="aws ops-agent"
+    elif ! aws devops-agent help &>/dev/null && aws aidevops help &>/dev/null; then
         CLI_BIN="aws aidevops"
     fi
 
@@ -610,7 +614,7 @@ if [ "$TEST_CHOICE" = "1" ]; then
     SCENARIO_DESC="Autonomous incident investigation to analyze correlated CloudWatch metrics, OpenSearch logs, and X-Ray traces across the checkout fleet."
     CLIENT_TOKEN="setup-scen1-$(date +%s)-$RANDOM"
 
-    echo -e "  Submitting backlog task to AWS DevOps Agent (${BOLD}${CLI_BIN} create-backlog-task${NC})..."
+    echo -e "  Submitting backlog task to AWS Ops Agent (${BOLD}${CLI_BIN} create-backlog-task${NC})..."
     TASK_OUTPUT=$($CLI_BIN create-backlog-task \
         --agent-space-id "$AGENT_SPACE_ID" \
         --task-type "INVESTIGATION" \
@@ -624,10 +628,10 @@ if [ "$TEST_CHOICE" = "1" ]; then
     REAL_TASK_ID=$(echo "$TASK_OUTPUT" | jq -r '.taskId // .task.taskId // empty' 2>/dev/null || echo "")
 
     if [ -n "$REAL_TASK_ID" ]; then
-        echo -e "  ${GREEN}[OK] Real DevOps Agent Investigation Task Created!${NC}"
+        echo -e "  ${GREEN}[OK] Real Ops Agent Investigation Task Created!${NC}"
         echo -e "  DevOps Task ID: ${BOLD}${REAL_TASK_ID}${NC}"
         echo -e "\n  ${CYAN}What is happening right now in AWS:${NC}"
-        echo -e "  1. AWS DevOps Agent has autonomously started analyzing your AWS infrastructure."
+        echo -e "  1. AWS Ops Agent has autonomously started analyzing your AWS infrastructure."
         echo -e "  2. The service emitted an authentic ${BOLD}'aws.aidevops'${NC} -> ${BOLD}'Investigation Created'${NC} event."
         echo -e "  3. EventBridge routed the event to your EventHandler Lambda."
         echo -e "  4. Lambda is creating a real ticket in Jira project ${BOLD}${JIRA_PROJECT}${NC}..."
@@ -652,7 +656,7 @@ if [ "$TEST_CHOICE" = "1" ]; then
 
         if [ -n "$MAPPED_ISSUE" ] && [ "$MAPPED_ISSUE" != "None" ]; then
             echo -e "\n${GREEN}======================================================================${NC}"
-            echo -e "${GREEN}${BOLD} SUCCESS! Live Jira ticket created from Real AWS DevOps Agent Event!${NC}"
+            echo -e "${GREEN}${BOLD} SUCCESS! Live Jira ticket created from Real AWS Ops Agent Event!${NC}"
             echo -e "${GREEN}======================================================================${NC}"
             echo -e "  DevOps Task ID:    ${BOLD}${REAL_TASK_ID}${NC}"
             echo -e "  Jira Issue Key:    ${BOLD}${MAPPED_ISSUE}${NC}"
@@ -663,13 +667,13 @@ if [ "$TEST_CHOICE" = "1" ]; then
             echo -e "  aws logs tail \"/aws/lambda/${LAMBDA_FUNCTION_NAME}\" --since 5m --region ${TARGET_REGION}"
         fi
     else
-        echo -e "\n  ${RED}[ERROR] Failed to create backlog task in AWS DevOps Agent:${NC}"
+        echo -e "\n  ${RED}[ERROR] Failed to create backlog task in AWS Ops Agent:${NC}"
         echo "$TASK_OUTPUT"
     fi
 
 elif [ "$TEST_CHOICE" = "2" ]; then
     echo -e "\n${CYAN}======================================================================${NC}"
-    echo -e "${BOLD} Scenario 2: Jira Ticket -> Direct AWS DevOps Agent Webhook Test     ${NC}"
+    echo -e "${BOLD} Scenario 2: Jira Ticket -> Direct AWS Ops Agent Webhook Test     ${NC}"
     echo -e "${CYAN}======================================================================${NC}"
 
     INCIDENT_SUMMARY="Production Incident: 504 Gateway Timeout Spike on Checkout Service ($(date +%H:%M:%S))"
@@ -701,7 +705,7 @@ elif [ "$TEST_CHOICE" = "2" ]; then
             ]
           },
           issuetype: { name: $issueType },
-          labels: ["aws-devops-agent", "incident-management", "alert"]
+          labels: ["aws-ops-agent", "incident-management", "alert"]
         }
       }')
 
@@ -722,8 +726,8 @@ elif [ "$TEST_CHOICE" = "2" ]; then
         echo -e "  ${GREEN}[OK] Live Ticket Created in Jira: ${BOLD}${NEW_ISSUE_KEY}${NC}"
         echo -e "  Direct Ticket Link: ${BLUE}${BOLD}${JIRA_URL}/browse/${NEW_ISSUE_KEY}${NC}"
 
-        echo -e "\n  [Step 2] Sending Ops Agent incident payload directly to AWS DevOps Agent Webhook..."
-        python3 - "$DEVOPS_AGENT_WEBHOOK_URL" "$DEVOPS_AGENT_WEBHOOK_API_KEY" "$NEW_ISSUE_KEY" "$INCIDENT_SUMMARY" "$INCIDENT_DESC" "$JIRA_PROJECT" << 'PYEOF'
+        echo -e "\n  [Step 2] Sending Ops Agent incident payload directly to AWS Ops Agent Webhook..."
+        python3 - "$OPS_AGENT_WEBHOOK_URL" "$OPS_AGENT_WEBHOOK_API_KEY" "$NEW_ISSUE_KEY" "$INCIDENT_SUMMARY" "$INCIDENT_DESC" "$JIRA_PROJECT" << 'PYEOF'
 import sys, json, urllib.request, urllib.error
 from datetime import datetime, timezone
 
@@ -749,11 +753,11 @@ headers = {
 req = urllib.request.Request(url, data=body, headers=headers, method="POST")
 try:
     with urllib.request.urlopen(req, timeout=15) as r:
-        print(f"  [OK] AWS DevOps Agent Webhook accepted {issue_key} (HTTP {r.status}): {r.read().decode('utf-8')[:300]}")
+        print(f"  [OK] AWS Ops Agent Webhook accepted {issue_key} (HTTP {r.status}): {r.read().decode('utf-8')[:300]}")
 except urllib.error.HTTPError as e:
-    print(f"  [WARNING] AWS DevOps Agent Webhook returned HTTP {e.code}: {e.read().decode('utf-8')[:300]}")
+    print(f"  [WARNING] AWS Ops Agent Webhook returned HTTP {e.code}: {e.read().decode('utf-8')[:300]}")
 except Exception as e:
-    print(f"  [WARNING] Error calling AWS DevOps Agent Webhook: {e}")
+    print(f"  [WARNING] Error calling AWS Ops Agent Webhook: {e}")
 PYEOF
         echo -e "  EventHandler will automatically correlate ${BOLD}${NEW_ISSUE_KEY}${NC} and post Ack, progress, and RCA back to that ticket!"
     else
@@ -768,7 +772,7 @@ fi
 # Summary & Next Steps
 # ------------------------------------------------------------------------------
 echo -e "\n${GREEN}==============================================================================${NC}"
-echo -e "${GREEN}${BOLD}       DEPLOYMENT COMPLETE! AWS DEVOPS AGENT + JIRA IS ACTIVE                ${NC}"
+echo -e "${GREEN}${BOLD}       DEPLOYMENT COMPLETE! AWS OPS AGENT + JIRA IS ACTIVE                ${NC}"
 echo -e "${GREEN}==============================================================================${NC}"
 echo -e "  AWS Region:             ${BOLD}${TARGET_REGION}${NC}"
 echo -e "  Jira Space Template:    ${BOLD}${JIRA_SPACE_TYPE}${NC} (Issue Type: ${JIRA_ISSUE_TYPE})"
@@ -777,21 +781,21 @@ echo -e "  DynamoDB State Table:   ${BOLD}${TABLE_NAME}${NC}"
 echo -e "  EventBridge Rule:       ${BOLD}${STACK_NAME}-InvestigationRule${NC}"
 echo -e "  Lambda Event Handler:   ${BOLD}${LAMBDA_FUNCTION_NAME}${NC} (no public URL)"
 echo -e "  Jira Project:           ${BOLD}${JIRA_PROJECT} (${JIRA_URL})${NC}"
-echo -e "  DevOps Agent Webhook:   ${BOLD}${DEVOPS_AGENT_WEBHOOK_URL}${NC} (Auth: API Key)"
+echo -e "  Ops Agent Webhook:      ${BOLD}${OPS_AGENT_WEBHOOK_URL}${NC} (Auth: API Key)"
 
-echo -e "\n${CYAN}--- Next Step: Configure Jira Automation (Direct to AWS DevOps Agent Webhook) ---${NC}"
+echo -e "\n${CYAN}--- Next Step: Configure Jira Automation (Direct to AWS Ops Agent Webhook) ---${NC}"
 echo -e "  1. In Jira (${JIRA_URL}), open project ${BOLD}${JIRA_PROJECT}${NC} > Project settings > Automation > Create rule."
 echo -e "  2. Trigger: 'Work item created' (or 'Issue created')."
 if [ "$JIRA_SPACE_TYPE" = "jsm" ]; then
     echo -e "  3. Condition: Work type equals '[System] Incident' or 'Incident' (and Labels does not contain 'automated-investigation')."
 else
-    echo -e "  3. Condition: Labels contains any of 'aws-devops-agent', 'incident', 'alert' (and does not contain 'automated-investigation')."
+    echo -e "  3. Condition: Labels contains any of 'aws-ops-agent', 'incident', 'alert' (and does not contain 'automated-investigation')."
 fi
 echo -e "  4. Action: 'Send web request':"
-echo -e "     - Web request URL: ${BOLD}${DEVOPS_AGENT_WEBHOOK_URL}${NC}"
+echo -e "     - Web request URL: ${BOLD}${OPS_AGENT_WEBHOOK_URL}${NC}"
 echo -e "     - HTTP method:     POST"
-echo -e "     - Header:          Authorization = Bearer <YOUR_DEVOPS_AGENT_API_KEY> (check 'Hidden')"
+echo -e "     - Header:          Authorization = Bearer <YOUR_OPS_AGENT_API_KEY> (check 'Hidden')"
 echo -e "     - Body:            Custom data (copy the Ops Agent JSON template from README.md Step 4)"
 echo -e "  5. Turn on the rule and use Jira Automation's built-in Audit Log to verify HTTP 200 deliveries!"
 
-echo -e "\n${BOLD}Thank you for deploying AWS DevOps Agent to Jira integration!${NC}\n"
+echo -e "\n${BOLD}Thank you for deploying AWS Ops Agent to Jira integration!${NC}\n"

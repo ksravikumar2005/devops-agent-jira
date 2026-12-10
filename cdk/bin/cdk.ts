@@ -17,5 +17,5 @@ new DevOpsAgentJiraStack(app, 'DevOpsAgentJiraStack', {
     account: process.env.CDK_DEFAULT_ACCOUNT,
     region: process.env.CDK_DEFAULT_REGION || 'us-east-1',
   },
-  description: 'AWS DevOps Agent to Jira Cloud EventBridge Integration Stack',
+  description: 'AWS Ops Agent to Jira Cloud EventBridge Integration Stack',
 });

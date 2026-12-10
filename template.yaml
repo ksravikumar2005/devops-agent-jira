@@ -1,14 +1,14 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
-  AWS DevOps Agent to Jira Cloud EventBridge Integration Stack.
+  AWS Ops Agent to Jira Cloud EventBridge Integration Stack.
   Captures aws.aidevops investigation lifecycle events and synchronizes them to Jira Cloud issues.
-  Inbound Jira triggers use Jira Automation directly against AWS DevOps Agent's built-in webhook (no public Lambda URL).
+  Inbound Jira triggers use Jira Automation directly against AWS Ops Agent's built-in webhook (no public Lambda URL).
 
 Parameters:
   SecretName:
     Type: String
     Default: 'devops-agent/jira-credentials'
-    Description: Name of the AWS Secrets Manager secret storing Jira and DevOps Agent webhook credentials.
+    Description: Name of the AWS Secrets Manager secret storing Jira and Ops Agent webhook credentials.
 
   DynamoDBTableName:
     Type: String
@@ -18,7 +18,7 @@ Parameters:
   AgentSpaceId:
     Type: String
     Default: 'default'
-    Description: AWS DevOps Agent Space ID for context and console links.
+    Description: AWS Ops Agent Space ID for context and console links.
 
   LogLevel:
     Type: String
@@ -89,7 +89,7 @@ Resources:
                   - dynamodb:DeleteItem
                   - dynamodb:Query
                 Resource: !GetAtt DevOpsAgentJiraStateTable.Arn
-        - PolicyName: DevOpsAgentTelemetryAccess
+        - PolicyName: OpsAgentTelemetryAccess
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
@@ -97,6 +97,7 @@ Resources:
                 Action:
                   - aidevops:*
                   - devops-agent:*
+                  - ops-agent:*
                 Resource: '*'
 
   # ----------------------------------------------------------------------
@@ -106,7 +107,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub '${AWS::StackName}-EventHandler'
-      Description: Processes AWS DevOps Agent lifecycle events and creates/updates Jira issues.
+      Description: Processes AWS Ops Agent lifecycle events and creates/updates Jira issues.
       Runtime: python3.12
       Handler: event_handler.lambda_handler
       MemorySize: 256
@@ -142,7 +143,7 @@ Resources:
     Type: AWS::Events::Rule
     Properties:
       Name: !Sub '${AWS::StackName}-InvestigationRule'
-      Description: Captures AWS DevOps Agent investigation lifecycle events and routes to Lambda.
+      Description: Captures AWS Ops Agent investigation lifecycle events and routes to Lambda.
       EventPattern:
         source:
           - "aws.aidevops"

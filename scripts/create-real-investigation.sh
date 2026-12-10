@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Trigger a REAL Investigation in AWS DevOps Agent Space
+# Trigger a REAL Investigation in AWS Ops Agent Space
 # ==============================================================================
 # This script creates an actual backlog task of type INVESTIGATION inside your
-# AWS DevOps Agent Space using the official AWS CLI (aws devops-agent).
+# AWS Ops Agent Space using the official AWS CLI (aws devops-agent).
 #
-# When created, AWS DevOps Agent autonomously investigates and emits authentic
+# When created, AWS Ops Agent autonomously investigates and emits authentic
 # 'aws.aidevops' -> 'Investigation Created' EventBridge events.
 #
 # Our EventBridge rule catches this real event, invokes the Lambda handler,
@@ -30,7 +30,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RAW_SPACE="${AGENT_SPACE_ID:-${AGENT_SPACE_NAME:-${SPACE_NAME:-}}}"
 SPACE_ID=""
 
-SPACES_JSON=$(aws devops-agent list-agent-spaces --region "$REGION" --output json 2>/dev/null || echo "{}")
+# Detect AWS CLI service command (supports aws ops-agent, aws devops-agent, aws aidevops)
+CLI_BIN="aws devops-agent"
+if aws ops-agent help &>/dev/null; then
+    CLI_BIN="aws ops-agent"
+elif ! aws devops-agent help &>/dev/null && aws aidevops help &>/dev/null; then
+    CLI_BIN="aws aidevops"
+fi
+
+SPACES_JSON=$($CLI_BIN list-agent-spaces --region "$REGION" --output json 2>/dev/null || echo "{}")
 if [ -n "$RAW_SPACE" ]; then
     # Try resolving if a name was supplied
     RESOLVED=$(echo "$SPACES_JSON" | jq -r --arg val "$RAW_SPACE" '.agentSpaces[]? | select((.name // "" | ascii_downcase) == ($val | ascii_downcase) or .agentSpaceId == $val) | .agentSpaceId' 2>/dev/null | head -n 1)
@@ -49,10 +57,10 @@ TITLE="${1:-Investigate High Latency Anomaly and 5xx Spike on Checkout Service}"
 DESCRIPTION="${2:-Autonomous incident investigation to analyze correlated CloudWatch metrics, OpenSearch logs, and X-Ray traces across the checkout microservice fleet.}"
 
 echo -e "${CYAN}======================================================================${NC}"
-echo -e "${BOLD}       AWS DevOps Agent: Trigger Real Autonomous Investigation       ${NC}"
+echo -e "${BOLD}       AWS Ops Agent: Trigger Real Autonomous Investigation       ${NC}"
 echo -e "${CYAN}======================================================================${NC}"
 echo -e "  Target AWS Region:   ${BOLD}${REGION}${NC}"
-echo -e "  DevOps Agent Space:  ${BOLD}${SPACE_ID}${NC}"
+echo -e "  Ops Agent Space:  ${BOLD}${SPACE_ID}${NC}"
 echo -e "  Investigation Title: ${BOLD}${TITLE}${NC}\n"
 
 # Verify CLI command exists
@@ -61,10 +69,10 @@ if ! command -v aws &>/dev/null; then
     exit 1
 fi
 
-echo -e "  Submitting backlog task to AWS DevOps Agent (${BOLD}aws devops-agent create-backlog-task${NC})..."
+echo -e "  Submitting backlog task to AWS Ops Agent (${BOLD}${CLI_BIN} create-backlog-task${NC})..."
 CLIENT_TOKEN="token-$(date +%s)-$RANDOM"
 
-TASK_OUTPUT=$(aws devops-agent create-backlog-task \
+TASK_OUTPUT=$($CLI_BIN create-backlog-task \
     --agent-space-id "$SPACE_ID" \
     --task-type "INVESTIGATION" \
     --title "$TITLE" \
@@ -77,10 +85,10 @@ TASK_OUTPUT=$(aws devops-agent create-backlog-task \
 TASK_ID=$(echo "$TASK_OUTPUT" | jq -r '.taskId // .task.taskId // empty' 2>/dev/null || echo "")
 
 if [ -n "$TASK_ID" ]; then
-    echo -e "\n  ${GREEN}[OK] Real DevOps Agent Investigation Task Created!${NC}"
+    echo -e "\n  ${GREEN}[OK] Real Ops Agent Investigation Task Created!${NC}"
     echo -e "  DevOps Task ID: ${BOLD}${TASK_ID}${NC}"
     echo -e "\n  ${CYAN}What is happening right now in AWS:${NC}"
-    echo -e "  1. AWS DevOps Agent has autonomously started analyzing your AWS infrastructure."
+    echo -e "  1. AWS Ops Agent has autonomously started analyzing your AWS infrastructure."
     echo -e "  2. The AWS service emitted an authentic ${BOLD}'aws.aidevops'${NC} -> ${BOLD}'Investigation Created'${NC} event."
     echo -e "  3. EventBridge rule caught the event and routed it to your Lambda function."
     echo -e "  4. Lambda is creating a real Jira ticket on your board right now!"
@@ -113,7 +121,7 @@ if [ -n "$TASK_ID" ]; then
 
     if [ -n "$MAPPED_KEY" ] && [ "$MAPPED_KEY" != "None" ]; then
         echo -e "\n${GREEN}======================================================================${NC}"
-        echo -e "${GREEN}${BOLD} SUCCESS! Live Jira ticket created from Real AWS DevOps Agent Event!${NC}"
+        echo -e "${GREEN}${BOLD} SUCCESS! Live Jira ticket created from Real AWS Ops Agent Event!${NC}"
         echo -e "${GREEN}======================================================================${NC}"
         echo -e "  DevOps Task ID:    ${BOLD}${TASK_ID}${NC}"
         echo -e "  Jira Issue Key:    ${BOLD}${MAPPED_KEY}${NC}"
@@ -126,7 +134,7 @@ if [ -n "$TASK_ID" ]; then
         echo -e "  ${BOLD}aws logs tail \"/aws/lambda/devops-agent-jira-integration-EventHandler\" --since 5m --region ${REGION}${NC}\n"
     fi
 else
-    echo -e "\n  ${RED}[ERROR] Failed to create backlog task in AWS DevOps Agent:${NC}"
+    echo -e "\n  ${RED}[ERROR] Failed to create backlog task in AWS Ops Agent:${NC}"
     echo "$TASK_OUTPUT"
     echo -e "\n  Check that your Agent Space ID '${SPACE_ID}' exists in region '${REGION}'."
     echo -e "  Run 'aws devops-agent list-agent-spaces --region ${REGION}' to view available spaces.\n"

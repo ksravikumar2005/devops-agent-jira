@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Test Script: Publish Sample AWS DevOps Agent Events to Amazon EventBridge
+# Test Script: Publish Sample AWS Ops Agent Events to Amazon EventBridge
 # ==============================================================================
 
 set -eo pipefail
@@ -9,7 +9,7 @@ REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-echo "=== AWS DevOps Agent EventBridge Integration Tester ==="
+echo "=== AWS Ops Agent EventBridge Integration Tester ==="
 echo "Target AWS Region: ${REGION}"
 
 ACCOUNT_ID=$(aws sts get-caller-identity --query "Account" --output text)

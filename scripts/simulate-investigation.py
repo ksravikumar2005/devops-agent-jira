@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AWS DevOps Agent Investigation Simulator
+AWS Ops Agent Investigation Simulator
 Generates and injects synthetic lifecycle events directly into Amazon EventBridge
 or executes end-to-end Jira Cloud API verification checks.
 """
@@ -45,7 +45,7 @@ def run_simulation(region: str, space_id: str):
     exec_id = f"ex-sim-{uuid.uuid4().hex[:8]}"
     space_arn = f"arn:aws:aidevops:{region}:{account_id}:agentspace/{space_id}"
 
-    print(f"[*] Starting DevOps Agent Investigation Simulation")
+    print(f"[*] Starting Ops Agent Investigation Simulation")
     print(f"    Region:      {region}")
     print(f"    Task ID:     {task_id}")
     print(f"    Agent Space: {space_id}")
@@ -114,9 +114,9 @@ def run_simulation(region: str, space_id: str):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="AWS DevOps Agent EventBridge Simulator")
+    parser = argparse.ArgumentParser(description="AWS Ops Agent EventBridge Simulator")
     parser.add_argument("--region", default=os.environ.get("AWS_REGION", "us-east-1"), help="AWS Region")
-    parser.add_argument("--space-id", default="default", help="DevOps Agent Space ID")
+    parser.add_argument("--space-id", default="default", help="Ops Agent Space ID")
     args = parser.parse_args()
 
     run_simulation(args.region, args.space_id)

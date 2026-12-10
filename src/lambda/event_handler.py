@@ -1,5 +1,5 @@
 """
-AWS DevOps Agent to Jira EventBridge Integration Handler
+AWS Ops Agent to Jira EventBridge Integration Handler
 Handles lifecycle events from 'aws.aidevops' and updates Jira Cloud issues via REST API v3.
 State is maintained in Amazon DynamoDB to map task_id <-> Jira issue keys.
 """
@@ -23,12 +23,10 @@ secrets_client = boto3.client("secretsmanager")
 dynamodb = boto3.resource("dynamodb")
 aidevops_client = None
 
-try:
-    # Attempt to initialize DevOps Agent / AI DevOps client if supported in region
-    aidevops_client = boto3.client("devops-agent")
-except Exception:
+for _client_name in ("ops-agent", "devops-agent", "aidevops"):
     try:
-        aidevops_client = boto3.client("aidevops")
+        aidevops_client = boto3.client(_client_name)
+        break
     except Exception:
         aidevops_client = None
 
@@ -88,7 +86,7 @@ def get_state_table():
 
 
 def get_task_item(task_id: str) -> Optional[Dict[str, Any]]:
-    """Look up full DynamoDB item for a given DevOps Agent taskId."""
+    """Look up full DynamoDB item for a given Ops Agent taskId."""
     table = get_state_table()
     try:
         resp = table.get_item(Key={"taskId": task_id})
@@ -99,7 +97,7 @@ def get_task_item(task_id: str) -> Optional[Dict[str, Any]]:
 
 
 def get_mapped_issue_key(task_id: str) -> Optional[str]:
-    """Look up mapped Jira issue key for a given DevOps Agent taskId."""
+    """Look up mapped Jira issue key for a given Ops Agent taskId."""
     item = get_task_item(task_id)
     return item.get("jiraIssueKey") if item else None
 
@@ -146,7 +144,7 @@ def _find_jira_key_in_dict(obj: Any) -> Optional[str]:
     if not isinstance(obj, dict):
         return None
 
-    # 1. Check explicit ID fields first (e.g. incidentId sent by Jira Automation to DevOps Agent webhook)
+    # 1. Check explicit ID fields first (e.g. incidentId sent by Jira Automation to Ops Agent webhook)
     for field in ("jiraIssueKey", "jira_issue_key", "incidentId", "incident_id", "referenceId", "externalId"):
         val = obj.get(field)
         if isinstance(val, str) and JIRA_KEY_EXACT_RE.match(val.strip()):
@@ -182,7 +180,7 @@ def discover_originating_jira_key(
 ) -> Optional[str]:
     """
     Detect if an investigation was triggered from an existing Jira ticket
-    (such as via AWS DevOps Agent's built-in webhook + Jira Automation).
+    (such as via AWS Ops Agent's built-in webhook + Jira Automation).
     Verifies the discovered ticket key exists in Jira before returning it.
     """
     detail = event.get("detail", {})
@@ -191,7 +189,7 @@ def discover_originating_jira_key(
     # If the EventBridge event only contains lightweight IDs, inspect the backlog task via AWS API
     if not candidate and agent_space_id and task_id and agent_space_id != "UNKNOWN_SPACE" and task_id != "UNKNOWN_TASK":
         client = None
-        for c_name in ("devops-agent", "aidevops"):
+        for c_name in ("ops-agent", "devops-agent", "aidevops"):
             try:
                 client = boto3.client(c_name, region_name=region)
                 break
@@ -234,7 +232,7 @@ def update_mapping_status(task_id: str, status: str):
 
 
 def build_console_url(agent_space_id: str, task_id: str, region: str = "us-east-1") -> str:
-    """Generate AWS Console deep link for the DevOps Agent Space / Task."""
+    """Generate AWS Console deep link for the Ops Agent Space / Task."""
     return f"https://{region}.console.aws.amazon.com/aidevops/home?region={region}#/spaces/{agent_space_id}/tasks/{task_id}"
 
 
@@ -272,25 +270,25 @@ def handle_investigation_created(event: Dict[str, Any], jira: JiraClient):
     console_link = build_console_url(agent_space_id, task_id, region)
 
     # Native Webhook Correlation Guard:
-    # If Jira Automation triggered AWS DevOps Agent's built-in webhook directly,
+    # If Jira Automation triggered AWS Ops Agent's built-in webhook directly,
     # link this task to the originating Jira ticket instead of creating a duplicate ticket.
     originating_key = discover_originating_jira_key(event, agent_space_id, task_id, region, jira)
     if originating_key:
         ack_doc = ADFBuilder.create_doc()
         ack_doc["content"].append(ADFBuilder.panel(
-            "AWS DevOps Agent has started an automated investigation for this ticket.",
+            "AWS Ops Agent has started an automated investigation for this ticket.",
             panel_type="info"
         ))
         ack_doc["content"].append(ADFBuilder.bullet_list([
             f"AWS Account ID: {account_id}",
             f"AWS Region: {region}",
-            f"DevOps Agent Space: {agent_space_id}",
+            f"Ops Agent Space: {agent_space_id}",
             f"Investigation Task ID: {task_id}",
             f"Execution ID: {execution_id}"
         ]))
         ack_doc["content"].append(ADFBuilder.link_paragraph(
             "View real-time investigation progress in the AWS Console:",
-            "Open AWS DevOps Agent Space",
+            "Open AWS Ops Agent Space",
             console_link
         ))
         jira.add_comment(originating_key, ack_doc)
@@ -306,28 +304,28 @@ def handle_investigation_created(event: Dict[str, Any], jira: JiraClient):
         logger.info(f"Linked native webhook investigation '{task_id}' to existing Jira ticket '{originating_key}'.")
         return
 
-    summary = f"[AWS DevOps Agent] {symptom}"
+    summary = f"[AWS Ops Agent] {symptom}"
 
     # Build Jira ADF Description
     doc = ADFBuilder.create_doc()
     doc["content"].append(ADFBuilder.panel(
-        "AWS DevOps Agent has autonomously detected an anomaly and initiated a diagnostic investigation.",
+        "AWS Ops Agent has autonomously detected an anomaly and initiated a diagnostic investigation.",
         panel_type="info"
     ))
     doc["content"].append(ADFBuilder.heading("Investigation Context", level=3))
     doc["content"].append(ADFBuilder.bullet_list([
         f"AWS Account ID: {account_id}",
         f"AWS Region: {region}",
-        f"DevOps Agent Space: {agent_space_id}",
+        f"Ops Agent Space: {agent_space_id}",
         f"Investigation Task ID: {task_id}",
         f"Execution ID: {execution_id}",
         f"Trigger Source: {event.get('source', 'aws.aidevops')}",
         f"Detection Time: {event.get('time', datetime.now(timezone.utc).isoformat())}"
     ]))
-    doc["content"].append(ADFBuilder.heading("DevOps Agent Console Link", level=3))
+    doc["content"].append(ADFBuilder.heading("Ops Agent Console Link", level=3))
     doc["content"].append(ADFBuilder.link_paragraph(
         "View real-time agent execution and diagnostics in the AWS Console:",
-        "Open AWS DevOps Agent Space",
+        "Open AWS Ops Agent Space",
         console_link
     ))
 
@@ -346,7 +344,7 @@ def handle_investigation_created(event: Dict[str, Any], jira: JiraClient):
         summary=summary,
         description_adf=doc,
         priority=priority,
-        labels=["aws-devops-agent", "incident-management", "automated-investigation", f"aws-{region}"]
+        labels=["aws-ops-agent", "incident-management", "automated-investigation", f"aws-{region}"]
     )
     issue_key = created["key"]
     jira.transition_issue_any(issue_key, ["Investigating", "Work in progress", "In Progress"])
@@ -402,7 +400,7 @@ def handle_investigation_in_progress(event: Dict[str, Any], jira: JiraClient):
         panel_type="note"
     ))
     doc["content"].append(ADFBuilder.paragraph(
-        f"AWS DevOps Agent is actively querying CloudWatch metrics, OpenSearch logs, and X-Ray traces to isolate root cause."
+        f"AWS Ops Agent is actively querying CloudWatch metrics, OpenSearch logs, and X-Ray traces to isolate root cause."
     ))
 
     jira.add_comment(issue_key, doc)
@@ -417,7 +415,7 @@ def fetch_investigation_details(
     region: str = "us-east-1"
 ) -> Dict[str, Any]:
     """
-    Directly query AWS DevOps Agent API to extract the full Root Cause Analysis (RCA),
+    Directly query AWS Ops Agent API to extract the full Root Cause Analysis (RCA),
     recommendations, diagnostic findings, and journal records.
     """
     results: Dict[str, Any] = {
@@ -429,7 +427,7 @@ def fetch_investigation_details(
     }
 
     client = None
-    for c_name in ["devops-agent", "aidevops"]:
+    for c_name in ["ops-agent", "devops-agent", "aidevops"]:
         try:
             client = boto3.client(c_name, region_name=region)
             break
@@ -527,7 +525,7 @@ def fetch_investigation_details(
 def handle_investigation_completed(event: Dict[str, Any], jira: JiraClient):
     """
     Handle 'Investigation Completed' event:
-    1. Parse investigation identifiers and query DevOps Agent API for full RCA.
+    1. Parse investigation identifiers and query Ops Agent API for full RCA.
     2. Format rich Root Cause Analysis, findings, recommendations, and affected resources.
     3. Post comment to Jira, apply 'rca-completed' label, and update DynamoDB state.
     """
@@ -576,9 +574,9 @@ def handle_investigation_completed(event: Dict[str, Any], jira: JiraClient):
     affected_resources = data.get("affected_resources", [])
     findings_list = []
 
-    # Deep Query to AWS DevOps Agent service to retrieve full RCA, Journal findings & recommendations
+    # Deep Query to AWS Ops Agent service to retrieve full RCA, Journal findings & recommendations
     if agent_space_id and task_id:
-        logger.info(f"Querying AWS DevOps Agent API for full RCA on task {task_id} in space {agent_space_id}...")
+        logger.info(f"Querying AWS Ops Agent API for full RCA on task {task_id} in space {agent_space_id}...")
         api_details = fetch_investigation_details(agent_space_id, task_id, execution_id, region)
         if api_details.get("root_cause"):
             root_cause = api_details["root_cause"]
@@ -591,7 +589,7 @@ def handle_investigation_completed(event: Dict[str, Any], jira: JiraClient):
 
     if not root_cause:
         if recommendations:
-            root_cause = f"Autonomous analysis complete. AWS DevOps Agent identified {len(recommendations)} recommended remediation actions."
+            root_cause = f"Autonomous analysis complete. AWS Ops Agent identified {len(recommendations)} recommended remediation actions."
         elif findings_list:
             root_cause = "Autonomous diagnostic investigation completed with the findings detailed below."
         else:
@@ -602,7 +600,7 @@ def handle_investigation_completed(event: Dict[str, Any], jira: JiraClient):
     # Build ADF Comment
     doc = ADFBuilder.create_doc()
     doc["content"].append(ADFBuilder.panel(
-        "AWS DevOps Agent Investigation Concluded Successfully",
+        "AWS Ops Agent Investigation Concluded Successfully",
         panel_type="success"
     ))
     doc["content"].append(ADFBuilder.heading("Root Cause Analysis (RCA)", level=3))
@@ -625,7 +623,7 @@ def handle_investigation_completed(event: Dict[str, Any], jira: JiraClient):
     doc["content"].append(ADFBuilder.heading("Agent Journal & Trace Artifacts", level=4))
     doc["content"].append(ADFBuilder.link_paragraph(
         "Examine full execution timeline, journal records, and telemetry traces in AWS:",
-        "View Completed Investigation in AWS DevOps Agent",
+        "View Completed Investigation in AWS Ops Agent",
         console_link
     ))
 
@@ -688,11 +686,11 @@ def handle_investigation_failed(event: Dict[str, Any], jira: JiraClient):
         panel_type="error"
     ))
     doc["content"].append(ADFBuilder.paragraph(
-        "Manual triage is required. Please check CloudWatch logs and the DevOps Agent console."
+        "Manual triage is required. Please check CloudWatch logs and the Ops Agent console."
     ))
     doc["content"].append(ADFBuilder.link_paragraph(
         "Direct link:",
-        "AWS DevOps Agent Console",
+        "AWS Ops Agent Console",
         console_link
     ))
 

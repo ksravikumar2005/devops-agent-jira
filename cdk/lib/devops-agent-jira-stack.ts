@@ -50,7 +50,7 @@ export class DevOpsAgentJiraStack extends cdk.Stack {
         DYNAMODB_TABLE_NAME: mappingTable.tableName,
         LOG_LEVEL: 'INFO',
       },
-      description: 'Synchronizes AWS DevOps Agent lifecycle events to Jira Cloud',
+      description: 'Synchronizes AWS Ops Agent lifecycle events to Jira Cloud',
     });
 
     // Grant Least-Privilege Permissions
@@ -58,14 +58,14 @@ export class DevOpsAgentJiraStack extends cdk.Stack {
     jiraSecret.grantRead(eventHandlerLambda);
     eventHandlerLambda.addToRolePolicy(
       new iam.PolicyStatement({
-        actions: ['aidevops:*', 'devops-agent:*'],
+        actions: ['aidevops:*', 'devops-agent:*', 'ops-agent:*'],
         resources: ['*'],
       })
     );
 
     // 4. Amazon EventBridge Rule for 'aws.aidevops' source
     const eventRule = new events.Rule(this, 'DevOpsAgentInvestigationRule', {
-      description: 'Filters AWS DevOps Agent investigation events for Jira routing',
+      description: 'Filters AWS Ops Agent investigation events for Jira routing',
       eventPattern: {
         source: ['aws.aidevops', 'custom.aidevops', 'devops.agent.test'],
         detailType: [{ prefix: 'Investigation' } as any],

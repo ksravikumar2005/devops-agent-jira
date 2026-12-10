@@ -1,6 +1,6 @@
 # Technical Architecture & Event Specifications
 
-This document details the architectural design, event lifecycles, and data contracts connecting **Atlassian Jira Cloud** and **AWS DevOps Agent** with zero public AWS Lambda endpoints.
+This document details the architectural design, event lifecycles, and data contracts connecting **Atlassian Jira Cloud** and **AWS Ops Agent** with zero public AWS Lambda endpoints.
 
 ---
 
@@ -8,14 +8,14 @@ This document details the architectural design, event lifecycles, and data contr
 
 This solution operates as a bi-directional, closed-loop incident bridge:
 
-1. **Inbound Trigger (Jira -> AWS DevOps Agent)**: **Jira Automation** ("Send web request") sends an Ops Agent schema `POST` request (`Authorization: Bearer <API_KEY>`) directly to the **AWS DevOps Agent Space Built-In Webhook** (`https://event-ai.<region>.api.aws/webhook/generic/<id>`). No public AWS Lambda Function URL or API Gateway is provisioned.
-2. **Outbound Creation & Updates (AWS DevOps Agent -> Jira)**: Whenever an investigation runs in AWS DevOps Agent, `EventHandler` Lambda receives native `aws.aidevops` events via Amazon EventBridge.
+1. **Inbound Trigger (Jira -> AWS Ops Agent)**: **Jira Automation** ("Send web request") sends an Ops Agent schema `POST` request (`Authorization: Bearer <API_KEY>`) directly to the **AWS Ops Agent Space Built-In Webhook** (`https://event-ai.<region>.api.aws/webhook/generic/<id>`). No public AWS Lambda Function URL or API Gateway is provisioned.
+2. **Outbound Creation & Updates (AWS Ops Agent -> Jira)**: Whenever an investigation runs in AWS Ops Agent, `EventHandler` Lambda receives native `aws.aidevops` events via Amazon EventBridge.
    - If the investigation came from Jira (correlated via `incidentId` or `[Jira KEY-123]` in the event/task), `EventHandler` posts an acknowledgment with the Task ID, streams progress updates, and publishes the final Root Cause Analysis (RCA) directly onto that **existing** Jira ticket.
    - If the investigation came from a **non-Jira source** (CloudWatch Alarms, AWS Console, CLI, third-party monitoring), `EventHandler` automatically creates a new tracking ticket in Jira (tagged `automated-investigation`) and streams all updates and RCA into it.
 
 ```mermaid
 flowchart LR
-    SRC["Non-Jira Alert Sources (CloudWatch, Console, CLI)"] -->|"Triggers Investigation"| DA["AWS DevOps Agent Space (Built-In Webhook)"]
+    SRC["Non-Jira Alert Sources (CloudWatch, Console, CLI)"] -->|"Triggers Investigation"| DA["AWS Ops Agent Space (Built-In Webhook)"]
     JIRA["Atlassian Jira Cloud"] -->|"Jira Automation (Bearer API Key + Ops Agent JSON)"| DA
     DA -->|"aws.aidevops Lifecycle Events"| EB["Amazon EventBridge Rule"]
     EB --> EH["EventHandler Lambda (No Public URL)"]
@@ -25,15 +25,15 @@ flowchart LR
 ```
 
 ### Synergy with Atlassian Remote MCP Server (`https://mcp.atlassian.com/v2/mcp`)
-AWS DevOps Agent supports registering the **Atlassian Remote MCP Server** as a **Capability Provider** inside your Agent Space:
+AWS Ops Agent supports registering the **Atlassian Remote MCP Server** as a **Capability Provider** inside your Agent Space:
 - **Atlassian Remote MCP Server (In-Investigation Tools)**: Used inside the agent's reasoning loop to query recent Jira deployments, search Confluence runbooks, and read engineer comments on active tickets.
 - **Amazon EventBridge Integration (Lifecycle Orchestration)**: Used outside the agent to automatically correlate/create tracking tickets, persist DynamoDB state, stream progress updates, and publish final RCA summaries.
 
 ---
 
-## 2. Inbound Ops Agent Webhook Schema (Jira Automation -> AWS DevOps Agent)
+## 2. Inbound Ops Agent Webhook Schema (Jira Automation -> AWS Ops Agent)
 
-Jira Automation's **Send web request** action sends HTTP `POST` requests with `Authorization: Bearer <YOUR_DEVOPS_AGENT_API_KEY>` matching the AWS DevOps Agent incident schema:
+Jira Automation's **Send web request** action sends HTTP `POST` requests with `Authorization: Bearer <YOUR_OPS_AGENT_API_KEY>` matching the AWS Ops Agent incident schema:
 
 ```json
 {
@@ -43,7 +43,7 @@ Jira Automation's **Send web request** action sends HTTP `POST` requests with `A
   "priority": "HIGH",
   "title": "[Jira {{issue.key}}] {{issue.summary.jsonEncode}}",
   "description": "{{issue.description.jsonEncode}}",
-  "timestamp": "{{now.jiraDateTime}}",
+  "timestamp": "{{now.format("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")}}",
   "service": "{{issue.project.key}}",
   "data": {
     "jiraIssueKey": "{{issue.key}}",
@@ -61,7 +61,7 @@ Valid schema enums:
 
 ## 3. Outbound EventBridge Event Lifecycle Specifications
 
-AWS DevOps Agent emits events under the source namespace `aws.aidevops`.
+AWS Ops Agent emits events under the source namespace `aws.aidevops`.
 
 ### 3.1 Event: `Investigation Created`
 Emitted immediately when an anomaly or inbound webhook triggers an investigation.
@@ -112,7 +112,7 @@ Emitted when diagnostic analysis finishes and Root Cause Analysis (RCA) is synth
 
 **Lambda Behavior**:
 1. Queries DynamoDB for `jiraIssueKey` (skips if already `COMPLETED`).
-2. Queries AWS DevOps Agent APIs (`get_backlog_task`, `list_recommendations`, `list_journal_records`) to extract full RCA, recommendations, and diagnostic evidence.
+2. Queries AWS Ops Agent APIs (`get_backlog_task`, `list_recommendations`, `list_journal_records`) to extract full RCA, recommendations, and diagnostic evidence.
 3. Builds structured ADF comment containing Success Panel, Findings, Affected Resources, and Action Items. Comments are automatically marked as an **Internal Note** (`sd.public.comment = internal`) when `jira_space_type` is `jsm`, or posted as a standard comment when `jira_space_type` is `kanban`.
 4. Adds labels `rca-completed` and `aws-aidevops-analyzed`.
 5. Transitions the ticket to the first matching active review state (`Work in progress` / `In Progress` / `Under Review` / `Investigating`), leaving final `Done` / `Resolved` / `Closed` approval to human responders.
@@ -127,10 +127,10 @@ Billing Mode: `PAY_PER_REQUEST` (On-Demand)
 
 | Attribute | Type | Description |
 | :--- | :--- | :--- |
-| `taskId` (**Partition Key**) | `String` | Unique AWS DevOps Agent task identifier (`tsk-xxxx`) or reverse lookup (`JIRA#KEY-123`). |
+| `taskId` (**Partition Key**) | `String` | Unique AWS Ops Agent task identifier (`tsk-xxxx`) or reverse lookup (`JIRA#KEY-123`). |
 | `jiraIssueKey` | `String` | Jira issue identifier (e.g. `ADK-2`, `INC-12`). |
-| `agentSpaceId` | `String` | DevOps Agent Space identifier. |
-| `executionId` | `String` | DevOps Agent execution identifier. |
+| `agentSpaceId` | `String` | Ops Agent Space identifier. |
+| `executionId` | `String` | Ops Agent execution identifier. |
 | `status` | `String` | State: `INVESTIGATION_CREATED`, `IN_PROGRESS`, `COMPLETED`, `FAILED`. |
 | `summary` | `String` | Summary title of the investigation. |
 | `createdAt` | `String` | ISO 8601 UTC timestamp of creation. |
@@ -153,13 +153,13 @@ flowchart TD
     subgraph Completion["2. Completion Deduplication"]
         E2["EventBridge Investigation Completed Arrives"] --> D2{"Is taskId status COMPLETED?"}
         D2 -->|"Yes: Retry"| S2["Exit: Skip Duplicate RCA Comment"]
-        D2 -->|"No"| P2["Fetch RCA via DevOps Agent APIs, post comment, mark COMPLETED"]
+        D2 -->|"No"| P2["Fetch RCA via Ops Agent APIs, post comment, mark COMPLETED"]
     end
 
     subgraph LoopGuard["3. Jira Automation Loop Guard"]
         J3["Ticket Created in Jira"] --> G3{"Does Labels contain automated-investigation?"}
         G3 -->|"Yes: Opened by AWS"| S3["Automation Skips: No Echo Loop"]
-        G3 -->|"No: Opened by Human/Alert"| W3["Send web request to DevOps Agent Webhook (Bearer API Key)"]
+        G3 -->|"No: Opened by Human/Alert"| W3["Send web request to Ops Agent Webhook (Bearer API Key)"]
     end
 ```
 
@@ -167,9 +167,9 @@ flowchart TD
 
 ## 6. Security & Encryption Standards
 
-1. **Zero Public AWS Endpoints**: No public Lambda Function URL or API Gateway is deployed. Jira connects directly to AWS DevOps Agent's managed Built-In Webhook using Bearer API Key authentication.
+1. **Zero Public AWS Endpoints**: No public Lambda Function URL or API Gateway is deployed. Jira connects directly to AWS Ops Agent's managed Built-In Webhook using Bearer API Key authentication.
 2. **Secrets at Rest**: Stored in AWS Secrets Manager, encrypted with AWS KMS. Secret strings are never printed in CloudWatch logs.
 3. **Secrets in Transit**: Encrypted over HTTPS using TLS 1.3 between Jira Cloud and AWS.
 4. **Private JSM Notes**: On Jira Service Management spaces, automated comments set `sd.public.comment` (`internal: true`) so technical AWS telemetry is hidden from external portal customers.
 5. **Data Mapping Table**: DynamoDB is encrypted with AWS-managed keys and has Point-In-Time Recovery (PITR) enabled.
-6. **Execution Permissions**: IAM execution role is strictly scoped to the DynamoDB table ARN, Secrets Manager secret ARN, and AWS DevOps Agent read APIs.
+6. **Execution Permissions**: IAM execution role is strictly scoped to the DynamoDB table ARN, Secrets Manager secret ARN, and AWS Ops Agent read APIs.

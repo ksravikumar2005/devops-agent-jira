@@ -80,7 +80,7 @@ def main():
                 ]
             },
             "issuetype": {"name": issue_type},
-            "labels": ["aws-devops-agent", "incident-management", "alert"]
+            "labels": ["aws-ops-agent", "incident-management", "alert"]
         }
     }
 
@@ -96,7 +96,7 @@ def main():
             print("\n========================================================")
             print(f"SUCCESS! Jira Issue Created: {key}")
             print(f"Direct Link: {base_url}/browse/{key}")
-            print(f"Labels:      aws-devops-agent, incident-management, alert")
+            print(f"Labels:      aws-ops-agent, incident-management, alert")
             print("========================================================\n")
     except urllib.error.HTTPError as e:
         err = e.read().decode("utf-8")
