@@ -17,14 +17,14 @@ Before beginning deployment, ensure you have the following:
   - Amazon EventBridge Rules (`events:*`)
   - AWS IAM Roles & Policies (`iam:*`)
 - [ ] **AWS DevOps Agent Space**: An active DevOps Agent Space in your region.
-- [ ] **Atlassian Jira Cloud Account**:
-  - Admin access to Atlassian Jira Cloud.
-  - A designated project (e.g., `KAN`, `OPS`, or `ITSM`).
+- [ ] **Atlassian Jira Service Management (`Incident response` Space)**:
+  - Admin or Agent access to Atlassian Jira Cloud.
+  - A Jira Service Management space created with the **Incident response** template (e.g., project key `INC`, `OPS`, or `ITSM`).
   - An Atlassian Cloud API Token for authentication.
 
 ---
 
-## Step 1: Set Up Atlassian Jira Cloud & API Credentials
+## Step 1: Set Up Jira Service Management (`Incident response` Space) & API Credentials
 
 1. **Access Jira Cloud**: Sign in to your Atlassian site (e.g., `https://aws-devops-agent.atlassian.net`).
    > [!TIP]
@@ -34,7 +34,12 @@ Before beginning deployment, ensure you have the following:
    >   <img src="images/jira-base-url-address-bar.png" alt="Copy Jira Base URL from Address Bar" width="650" />
    > </p>
 
-2. **Designate a Project**: Identify your target Project Key (e.g., `KAN`).
+2. **Create an `Incident response` Space**:
+   - Click **Create space** (or **Projects > Create project**) and select **Incident response** under **Jira Service Management**.
+   - Note your target **Project Key** (e.g., `INC` or `OPS`).
+   - This template includes **`[System] Incident`** (or **`Incident`**) and ITSM workflows (`Open` → `Investigating` / `Work in progress` → `Resolved`) out of the box.
+   - Verify under **Project settings > Fields / Request types** that optional ITSM custom fields (*Affected services*, *Approvers*, etc.) are **not** marked as strictly Required on the create screen.
+
 3. **Generate an Atlassian API Token**:
    - Log in to **[Atlassian Security > API Tokens](https://id.atlassian.com/manage-profile/security/api-tokens)**.
    - Click **Create API token** *(choose the standard option, not "with scopes", so it inherits basic auth permissions)*.
@@ -56,16 +61,16 @@ Before beginning deployment, ensure you have the following:
      -H "Accept: application/json" \
      "https://mycompany.atlassian.net/rest/api/3/myself"
 
-   # Verify project access
+   # Verify project access (replace INC with your Project Key)
    curl -s -i -u "YOUR_EMAIL:YOUR_API_TOKEN" \
      -H "Accept: application/json" \
-     "https://mycompany.atlassian.net/rest/api/3/project/KAN"
+     "https://mycompany.atlassian.net/rest/api/3/project/INC"
    ```
 
-5. **Issue Types & Permissions**:
-   - **Team-managed projects**: Use issue type **`Task`** or **`Bug`** (the integration auto-detects this).
-   - **Company-managed / ITSM projects**: Use **`Incident`**, **`Bug`**, or **`Task`**.
-   - Ensure custom fields are not marked as strictly *Required* on the issue creation screen.
+5. **JSM Incident Response Behavior**:
+   - The setup script and Lambda functions automatically resolve `Incident` to `[System] Incident` when using Jira Service Management.
+   - All AWS diagnostic comments and Root Cause Analysis (RCA) panels are posted as **Internal notes** (`sd.public.comment = internal`), so AWS details stay private to your SRE/on-call responders.
+   - Incidents automatically transition to `Investigating` / `Work in progress` once analysis starts.
 
 ---
 
@@ -181,9 +186,11 @@ Follow the instructions below for the inbound option you selected in Step 3.
    - Select **API Key (Bearer Token)** authentication and copy the **Webhook URL** and **API Key**.
 
 2. **Create a Jira Automation Rule**:
-   - In Jira, open your project (`KAN`) > **Project settings > Automation** *(or **Settings ⚙️ > System > Global automation**)* and click **Create rule**.
+   - In Jira Service Management, open your **Incident response** project (e.g. `INC`) > **Project settings > Automation** *(or **Settings ⚙️ > System > Global automation**)* and click **Create rule**.
    - **Trigger**: Select **Work item created** *(or **Issue created**)*.
-   - **Condition**: Add an **IF** condition: `Labels` contains any of `aws-devops-agent`, `incident`, `alert` (or `Issue Type` equals `Incident`).
+   - **Condition**: Add an **IF** condition:
+     - `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)* — no manual label needed!
+     - *(Optional)* `Labels` **does not contain** `automated-investigation` so AWS-created incidents do not re-trigger the rule.
    - **Action**: Select **Send web request**:
      - **Web request URL**: Your AWS DevOps Agent Space Webhook URL.
      - **HTTP method**: `POST`

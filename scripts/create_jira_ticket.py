@@ -19,11 +19,11 @@ def get_credentials():
     base_url = os.environ.get("JIRA_URL")
     email = os.environ.get("JIRA_EMAIL")
     token = os.environ.get("JIRA_TOKEN")
-    project = os.environ.get("JIRA_PROJECT", "KAN")
-    issue_type = os.environ.get("JIRA_ISSUE_TYPE", "Task")
+    project = os.environ.get("JIRA_PROJECT")
+    issue_type = os.environ.get("JIRA_ISSUE_TYPE")
 
     # 2. Try Secrets Manager if any credential is missing
-    if not (base_url and email and token):
+    if not (base_url and email and token and project and issue_type):
         try:
             import boto3
             sm = boto3.client("secretsmanager", region_name=REGION)
@@ -32,16 +32,16 @@ def get_credentials():
             base_url = base_url or data.get("jira_base_url") or data.get("baseUrl")
             email = email or data.get("jira_user_email") or data.get("email")
             token = token or data.get("jira_api_token") or data.get("apiToken")
-            project = project or data.get("jira_project_key", "KAN")
-            issue_type = issue_type or data.get("jira_issue_type", "Task")
-        except Exception as e:
+            project = project or data.get("jira_project_key", "INC")
+            issue_type = issue_type or data.get("jira_issue_type", "[System] Incident")
+        except Exception:
             pass
 
-    # Defaults
+    # Defaults (Jira Service Management - Incident response)
     base_url = (base_url or "https://aws-devops-agent.atlassian.net").rstrip("/")
     email = email or "ksravikumar2005@gmail.com"
-    project = project or "KAN"
-    issue_type = issue_type or "Task"
+    project = project or "INC"
+    issue_type = issue_type or "[System] Incident"
 
     return base_url, email, token, project, issue_type
 

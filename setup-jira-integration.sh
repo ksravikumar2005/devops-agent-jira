@@ -297,7 +297,7 @@ echo -e "\n${BLUE}==> [3/6] Configuring Atlassian Jira Cloud Connection...${NC}"
 JIRA_URL="${JIRA_URL:-$JIRA_BASE_URL}"
 JIRA_EMAIL="${JIRA_EMAIL:-$JIRA_USER_EMAIL}"
 JIRA_TOKEN="${JIRA_TOKEN:-$JIRA_API_TOKEN}"
-JIRA_PROJECT="${JIRA_PROJECT:-${JIRA_PROJECT_KEY:-OPS}}"
+JIRA_PROJECT="${JIRA_PROJECT:-${JIRA_PROJECT_KEY:-INC}}"
 JIRA_ISSUE_TYPE="${JIRA_ISSUE_TYPE:-Incident}"
 
 JIRA_VALID=false
@@ -334,10 +334,10 @@ while [ "$JIRA_VALID" = false ]; do
             echo ""
         fi
 
-        read -rp "Jira Project Key (e.g. OPS, INC, KAN) [${JIRA_PROJECT}]: " INPUT_PROJECT
+        read -rp "Jira Project Key (e.g. INC, OPS, ITSM) [${JIRA_PROJECT}]: " INPUT_PROJECT
         JIRA_PROJECT="${INPUT_PROJECT:-$JIRA_PROJECT}"
 
-        read -rp "Jira Issue Type (e.g. Task, Incident, Bug) [${JIRA_ISSUE_TYPE}]: " INPUT_ITYPE
+        read -rp "Jira Issue Type (e.g. Incident, [System] Incident, Task) [${JIRA_ISSUE_TYPE}]: " INPUT_ITYPE
         JIRA_ISSUE_TYPE="${INPUT_ITYPE:-$JIRA_ISSUE_TYPE}"
     fi
 
@@ -357,22 +357,30 @@ while [ "$JIRA_VALID" = false ]; do
         if echo "$PROJ_JSON" | jq -e '.key' &>/dev/null; then
             echo -e "  ${GREEN}✓ Project '${JIRA_PROJECT}' exists and is accessible.${NC}"
             
-            # Auto-detect available standard non-subtask issue types
-            AVAILABLE_TYPES=$(echo "$PROJ_JSON" | jq -r '.issueTypes[]? | select(.subtask==false) | .name' 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
-            echo -e "  Available Issue Types in ${JIRA_PROJECT}: ${CYAN}${AVAILABLE_TYPES}${NC}"
-            
-            # Check if selected issue type exists; if not, auto-fallback to Task, Bug, or first valid
-            if ! echo "$AVAILABLE_TYPES" | grep -iq "\b${JIRA_ISSUE_TYPE}\b"; then
-                if echo "$AVAILABLE_TYPES" | grep -iq "\bTask\b"; then
-                    DEFAULT_FALLBACK="Task"
-                elif echo "$AVAILABLE_TYPES" | grep -iq "\bBug\b"; then
-                    DEFAULT_FALLBACK="Bug"
-                else
-                    DEFAULT_FALLBACK=$(echo "$AVAILABLE_TYPES" | awk '{print $1}')
-                fi
-                echo -e "  ${YELLOW}Notice: Issue type '${JIRA_ISSUE_TYPE}' is not enabled in project ${JIRA_PROJECT}.${NC}"
-                echo -e "  ${GREEN}✓ Auto-selected '${DEFAULT_FALLBACK}' as the active issue type.${NC}"
-                JIRA_ISSUE_TYPE="$DEFAULT_FALLBACK"
+            # Auto-detect available standard non-subtask issue types (preserving names with spaces like '[System] Incident')
+            AVAILABLE_TYPES_DISPLAY=$(echo "$PROJ_JSON" | jq -r '[.issueTypes[]? | select(.subtask==false) | .name] | join(", ")' 2>/dev/null || echo "")
+            echo -e "  Available Issue Types in ${JIRA_PROJECT}: ${CYAN}${AVAILABLE_TYPES_DISPLAY}${NC}"
+
+            # Resolve exact match -> case-insensitive match -> JSM '[System] Incident' -> Incident-like -> Task -> Bug -> first valid
+            RESOLVED_ISSUE_TYPE=$(echo "$PROJ_JSON" | jq -r --arg req "$JIRA_ISSUE_TYPE" '
+                [.issueTypes[]? | select(.subtask==false) | .name] as $types |
+                ($req | ascii_downcase) as $r |
+                (
+                    ($types[] | select(. == $req)) //
+                    ($types[] | select((. | ascii_downcase) == $r)) //
+                    (if ($r | contains("incident")) then ($types[] | select((. | ascii_downcase) == "[system] incident")) else empty end) //
+                    (if ($r | contains("incident")) then ($types[] | select((. | ascii_downcase) | contains("incident"))) else empty end) //
+                    ($types[] | select((. | ascii_downcase) == "[system] incident")) //
+                    ($types[] | select((. | ascii_downcase) == "incident")) //
+                    ($types[] | select((. | ascii_downcase) == "task")) //
+                    ($types[] | select((. | ascii_downcase) == "bug")) //
+                    $types[0] // empty
+                )
+            ' 2>/dev/null | head -n 1)
+
+            if [ -n "$RESOLVED_ISSUE_TYPE" ] && [ "$RESOLVED_ISSUE_TYPE" != "$JIRA_ISSUE_TYPE" ]; then
+                echo -e "  ${GREEN}✓ Auto-resolved Jira Service Management issue type '${JIRA_ISSUE_TYPE}' -> '${RESOLVED_ISSUE_TYPE}'.${NC}"
+                JIRA_ISSUE_TYPE="$RESOLVED_ISSUE_TYPE"
             fi
             JIRA_VALID=true
         else
@@ -759,7 +767,7 @@ if [ "$INBOUND_MODE" = "native" ]; then
     echo -e "  1. In AWS Console, open AWS DevOps Agent > Agent Space (${AGENT_SPACE_ID}) > Capabilities > Webhooks > Add."
     echo -e "  2. Choose 'API Key (Bearer Token)' authentication and copy the Webhook URL and API Key."
     echo -e "  3. In Jira, go to Project settings > Automation (or Settings > System > Global automation) > Create rule."
-    echo -e "  4. Trigger: 'Work item created' (with condition: Labels contains 'aws-devops-agent' or Issue Type = Incident)."
+    echo -e "  4. Trigger: 'Work item created' (with condition: Work type is '[System] Incident' or 'Incident' — no label required!)."
     echo -e "  5. Action: 'Send web request':"
     echo -e "     - Web request URL: <Your AWS DevOps Agent Space Webhook URL>"
     echo -e "     - HTTP method: POST"

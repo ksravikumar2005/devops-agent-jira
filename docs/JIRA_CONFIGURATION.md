@@ -37,34 +37,36 @@ Ensure the Atlassian user account associated with the API token has sufficient p
 
 ---
 
-## 3. Issue Types Configuration
+## 3. Recommended Space Template: Jira Service Management (`Incident response`)
 
-### A. Team-Managed Software Projects (e.g., Kanban / Scrum)
-In **Team-managed software** projects, the default issue types are **`Task`** and **`Bug`**:
-- When running the setup wizard, select **`Task`** or **`Bug`** as your active issue type.
-- *(Optional)* To add `Incident` to a team-managed project:
-  1. Go to **Project settings > Issue types**.
-  2. Click **+ Add issue type**.
-  3. Name it **`Incident`**, choose an icon, and click **Create**.
+This integration is tailored for the **Jira Service Management — Incident response** space template:
 
-### B. Company-Managed / Jira Service Management Projects
-In **Company-managed** or **ITSM** projects, issue types like **`Incident`**, **`Problem`**, and **`Service Request`** are already standard:
-- Select **`Incident`** when running the setup wizard.
+### A. Jira Service Management (`Incident response`) — *Recommended*
+1. In Jira, click **Create space** (or **Projects > Create project**) and select **Incident response** (*Jira Service Management*).
+2. Built-in ITSM work types include **`[System] Incident`** (or **`Incident`**) and **`[System] Problem`**.
+3. When running the setup script, press Enter for **`Incident`** — the setup script and Lambda functions automatically resolve it to **`[System] Incident`** if your JSM space uses the `[System]` prefix.
+4. **Zero Manual Labels Needed**: Creating any `[System] Incident` or `Incident` automatically qualifies to trigger an AWS DevOps Agent investigation.
+5. **Internal Responder Notes**: All AWS DevOps Agent progress updates and Root Cause Analysis (RCA) panels are posted with `sd.public.comment` (`internal: true`), so AWS account IDs, ARNs, and logs remain strictly **Internal Notes** visible only to your SRE/on-call team — never emailed to external portal customers.
+6. **Automatic ITSM Transitions**: Incidents automatically transition to **`Investigating`** or **`Work in progress`** when analysis begins, while leaving final **`Resolved`** / **`Closed`** approval to your human responders.
+
+### B. Standard Jira Software Projects (Kanban / Scrum) — *Also Supported*
+If you use a Team-managed Kanban project instead of Jira Service Management, the setup script automatically falls back to **`Task`** or **`Bug`**, and you can trigger investigations using the `aws-devops-agent` label or `/investigate` comment.
 
 ---
 
 ## 4. Issue Creation Screen Fields (Avoid Blocking Required Fields)
 
-When the AWS Lambda function creates a ticket via the REST API, it sends:
-- **Project**: Target Project Key (e.g. `KAN`)
+When the AWS Lambda function creates an incident via REST API v3, it sends:
+- **Project**: Target Project Key (e.g. `INC`, `OPS`, or `ITSM`)
 - **Summary**: Investigation title with symptom
 - **Description**: Rich Atlassian Document Format (ADF) context block
-- **Issue Type**: e.g. `Task`, `Bug`, or `Incident`
-- **Labels**: `aws-devops-agent`, `automated-investigation`
+- **Issue Type**: `[System] Incident` (or `Incident`, auto-resolved)
+- **Priority**: `Highest` (Critical/Sev-1/Outage), `High` (5xx/Latency/Alarm), or `Medium`
+- **Labels**: `aws-devops-agent`, `incident-management`, `automated-investigation`
 
 > [!IMPORTANT]
-> **Check Required Fields**:  
-> In **Project settings > Issue types**, ensure custom fields (such as *Affects Version*, *Component*, or *Assignee*) are **NOT** marked as **Required** on the initial creation screen. If a custom field is marked as strictly Required, Jira will reject API issue creation unless that specific field is provided.
+> **Check Required JSM Fields**:  
+> In **Project settings > Request types / Fields**, verify that optional ITSM custom fields (such as *Affected services*, *Approvers*, *Impact*, or *Urgency*) are **NOT** marked as strictly **Required** on the create screen. If a custom field is strictly required, Jira will reject automated API creation unless that field is populated.
 
 ---
 
@@ -85,11 +87,12 @@ This option requires **no public AWS Lambda URL**, uses native AWS DevOps Agent 
 4. Select **API Key (Bearer Token)** authentication and copy both the **Webhook URL** and **API Key**.
 
 #### Step 5.2A: Create a Jira Automation Rule ("Send web request")
-1. In Jira, open your project (`KAN`) and go to **Project settings > Automation** *(or **Settings ⚙️ > System > Global automation**)*.
+1. In Jira Service Management, open your **Incident response** project (e.g. `INC`) and go to **Project settings > Automation** *(or **Settings ⚙️ > System > Global automation**)*.
 2. Click **Create rule**.
 3. **Trigger**: Choose **Work item created** *(or **Issue created**)*.
-4. **Condition (Recommended)**: Add an **IF** condition:
-   - **Work item fields condition**: `Labels` **contains any of** `aws-devops-agent`, `incident`, `alert` — **OR** `Issue Type` **equals** `Incident`.
+4. **Condition (Tailored for JSM Incident Response)**: Add an **IF** condition:
+   - **Work item fields condition**: `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)* — no manual label needed!
+   - *(Optional)* Add `Labels` **does not contain** `automated-investigation` so incidents created by AWS DevOps Agent do not re-trigger the rule.
 5. **Action**: Add **Send web request**:
    - **Web request URL**: Paste your **AWS DevOps Agent Space Webhook URL**.
    - **HTTP method**: `POST`
@@ -206,21 +209,21 @@ When engineers interact with or modify an existing Jira ticket, the webhook rece
 
 ---
 
-## 7. Useful Jira Filters & Dashboards (JQL)
+## 7. Useful Jira Service Management Queues & Dashboards (JQL)
 
-Create saved filters and dashboard gadgets to monitor autonomous AI investigations:
+Create saved queues and dashboard gadgets in your **Incident response** project (replace `INC` with your project key):
 
-### Active Automated Investigations:
+### Open AWS DevOps Agent Incidents:
 ```jql
-project = "KAN" AND labels = "aws-devops-agent" AND statusCategory != Done ORDER BY created DESC
+project = "INC" AND issuetype in ("[System] Incident", "Incident") AND statusCategory != Done ORDER BY priority DESC, created DESC
 ```
 
-### Investigations with Completed RCA:
+### Incidents Ready for Responder Review (RCA Completed):
 ```jql
-project = "KAN" AND labels = "rca-completed" ORDER BY updated DESC
+project = "INC" AND labels = "rca-completed" AND statusCategory != Done ORDER BY updated DESC
 ```
 
 ### Failed or Incomplete Investigations:
 ```jql
-project = "KAN" AND labels = "investigation-failed" ORDER BY updated DESC
+project = "INC" AND labels = "investigation-failed" ORDER BY updated DESC
 ```

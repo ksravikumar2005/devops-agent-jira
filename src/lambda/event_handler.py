@@ -289,7 +289,8 @@ def handle_investigation_created(event: Dict[str, Any], jira: JiraClient):
             "Open AWS DevOps Agent Space",
             console_link
         ))
-        jira.add_comment(originating_key, ack_doc)
+        jira.add_comment(originating_key, ack_doc, internal=True)
+        jira.transition_issue_any(originating_key, ["Investigating", "Work in progress", "In Progress"])
         save_mapping(
             task_id=task_id,
             issue_key=originating_key,
@@ -326,10 +327,17 @@ def handle_investigation_created(event: Dict[str, Any], jira: JiraClient):
         console_link
     ))
 
-    # Priority mapping
-    priority = "High" if "critical" in symptom.lower() or "sev-1" in symptom.lower() else "Medium"
+    # Priority mapping for Jira Service Management Incident response
+    symptom_lower = symptom.lower()
+    raw_priority = str(data.get("priority", "")).lower()
+    if raw_priority in ("critical", "highest", "p1") or any(k in symptom_lower for k in ("critical", "sev-1", "sev1", "p1", "outage")):
+        priority = "Highest"
+    elif raw_priority in ("high", "p2") or any(k in symptom_lower for k in ("5xx", "504", "503", "latency", "spike", "alarm", "degraded")):
+        priority = "High"
+    else:
+        priority = "Medium"
 
-    # Create issue in Jira
+    # Create incident in Jira Service Management
     created = jira.create_issue(
         summary=summary,
         description_adf=doc,
@@ -337,6 +345,7 @@ def handle_investigation_created(event: Dict[str, Any], jira: JiraClient):
         labels=["aws-devops-agent", "incident-management", "automated-investigation", f"aws-{region}"]
     )
     issue_key = created["key"]
+    jira.transition_issue_any(issue_key, ["Investigating", "Work in progress", "In Progress"])
 
     # Save to DynamoDB
     save_mapping(
@@ -392,7 +401,8 @@ def handle_investigation_in_progress(event: Dict[str, Any], jira: JiraClient):
         f"AWS DevOps Agent is actively querying CloudWatch metrics, OpenSearch logs, and X-Ray traces to isolate root cause."
     ))
 
-    jira.add_comment(issue_key, doc)
+    jira.add_comment(issue_key, doc, internal=True)
+    jira.transition_issue_any(issue_key, ["Investigating", "Work in progress", "In Progress"])
     update_mapping_status(task_id, "IN_PROGRESS")
 
 
@@ -615,12 +625,12 @@ def handle_investigation_completed(event: Dict[str, Any], jira: JiraClient):
         console_link
     ))
 
-    # Add comment to Jira
-    jira.add_comment(issue_key, doc)
+    # Add internal RCA note to Jira Service Management Incident
+    jira.add_comment(issue_key, doc, internal=True)
     jira.update_issue_labels(issue_key, ["rca-completed", "aws-aidevops-analyzed"])
 
-    # Attempt workflow transition if configured (e.g. In Progress or Review)
-    jira.transition_issue(issue_key, "In Progress")
+    # Move JSM Incident workflow forward for responder review (never auto-close without human approval)
+    jira.transition_issue_any(issue_key, ["Work in progress", "In Progress", "Under Review", "Investigating"])
 
     update_mapping_status(task_id, "COMPLETED")
     logger.info(f"Appended detailed RCA comment to Jira issue {issue_key} for task {task_id}")
@@ -682,7 +692,7 @@ def handle_investigation_failed(event: Dict[str, Any], jira: JiraClient):
         console_link
     ))
 
-    jira.add_comment(issue_key, doc)
+    jira.add_comment(issue_key, doc, internal=True)
     jira.update_issue_labels(issue_key, ["investigation-failed"])
     update_mapping_status(task_id, "FAILED")
 

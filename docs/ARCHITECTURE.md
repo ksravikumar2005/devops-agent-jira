@@ -149,10 +149,10 @@ Emitted when diagnostic analysis finishes and Root Cause Analysis (RCA) is synth
 ```
 
 **Lambda Behavior**:
-1. Queries DynamoDB for `jiraIssueKey`.
-2. Builds structured ADF comment with Success Panel, Findings, Affected Resources, and Action Items.
-3. Adds label `rca-completed`.
-4. Transitions issue to `In Progress` / `Under Review`.
+1. Queries DynamoDB for `jiraIssueKey` (with fallback correlation if triggered via Option 1 native webhook).
+2. Builds structured ADF **Internal Note** (`sd.public.comment = internal` for Jira Service Management so AWS details stay private to responders) containing Success Panel, Findings, Affected Resources, and Action Items.
+3. Adds labels `rca-completed` and `aws-aidevops-analyzed`.
+4. Transitions the JSM Incident workflow to the first matching review state (`Work in progress` / `In Progress` / `Under Review`), leaving final `Resolved` / `Closed` approval to human responders.
 5. Updates DynamoDB status to `COMPLETED`.
 
 ---

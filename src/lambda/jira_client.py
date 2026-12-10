@@ -104,6 +104,60 @@ class JiraClient:
             logger.warning(f"Could not fetch issue types for project {project_key}: {e}")
             return ["Task", "Bug"]
 
+    def resolve_issue_type(self, project_key: str, requested_type: str) -> str:
+        """
+        Resolve the requested issue type against the project's active types.
+        Supports Jira Service Management (JSM) Incident response names such as
+        '[System] Incident' as well as standard 'Incident', 'Task', and 'Bug'.
+        """
+        valid_types = self.get_valid_issue_types(project_key)
+        if not valid_types:
+            return requested_type
+
+        # 1. Exact match
+        if requested_type in valid_types:
+            return requested_type
+
+        req_lower = requested_type.strip().lower()
+
+        # 2. Case-insensitive exact match
+        for vt in valid_types:
+            if vt.lower() == req_lower:
+                return vt
+
+        # 3. JSM '[System] Incident' / Incident-family match (e.g. 'Incident' -> '[System] Incident')
+        if "incident" in req_lower:
+            for vt in valid_types:
+                if vt.lower() == "[system] incident":
+                    logger.info(f"Resolved JSM issue type '{requested_type}' -> '{vt}' in project '{project_key}'.")
+                    return vt
+            for vt in valid_types:
+                if "incident" in vt.lower():
+                    logger.info(f"Resolved JSM issue type '{requested_type}' -> '{vt}' in project '{project_key}'.")
+                    return vt
+
+        # 4. Partial match for any other '[System] ...' JSM type
+        for vt in valid_types:
+            if req_lower in vt.lower():
+                logger.info(f"Resolved issue type '{requested_type}' -> '{vt}' in project '{project_key}'.")
+                return vt
+
+        # 5. Fallback priority: [System] Incident -> Incident -> Task -> Bug -> first available
+        for fallback_name in ("[System] Incident", "Incident", "Task", "Bug"):
+            for vt in valid_types:
+                if vt.lower() == fallback_name.lower():
+                    logger.warning(
+                        f"Issue type '{requested_type}' not found in project '{project_key}' (available: {valid_types}). "
+                        f"Auto-selected '{vt}'."
+                    )
+                    return vt
+
+        logger.warning(
+            f"Issue type '{requested_type}' not found in project '{project_key}' (available: {valid_types}). "
+            f"Auto-selected '{valid_types[0]}'."
+        )
+        return valid_types[0]
+
     def create_issue(
         self,
         summary: str,
@@ -116,24 +170,12 @@ class JiraClient:
     ) -> Dict[str, Any]:
         """
         Create a new Jira issue using REST API v3 and Atlassian Document Format (ADF).
-        Includes automatic fallback for team-managed project issue types (e.g. Task/Bug)
-        and screen field resilience.
+        Tailored for Jira Service Management (JSM) Incident response ('[System] Incident' / 'Incident')
+        with graceful fallback for project screen fields.
         """
         project = project_key or self.default_project_key
         requested_type = issue_type or self.default_issue_type
-
-        # Verify if requested issue type exists in this project
-        valid_types = self.get_valid_issue_types(project)
-        if requested_type in valid_types:
-            itype = requested_type
-        else:
-            # Fallback to Task or first available standard issue type
-            fallback = "Task" if "Task" in valid_types else valid_types[0]
-            logger.warning(
-                f"Issue type '{requested_type}' does not exist in project '{project}' (available: {valid_types}). "
-                f"Auto-falling back to '{fallback}'."
-            )
-            itype = fallback
+        itype = self.resolve_issue_type(project, requested_type)
 
         issue_labels = labels or ["aws-devops-agent", "automated-investigation"]
 
@@ -166,11 +208,30 @@ class JiraClient:
                 return self._request("POST", "/rest/api/3/issue", payload)
             raise
 
-    def add_comment(self, issue_key: str, comment_adf: Dict[str, Any]) -> Dict[str, Any]:
-        """Add a comment with Atlassian Document Format (ADF) to an existing Jira issue."""
-        payload = {"body": comment_adf}
-        logger.info(f"Adding comment to Jira issue {issue_key}...")
-        return self._request("POST", f"/rest/api/3/issue/{issue_key}/comment", payload)
+    def add_comment(self, issue_key: str, comment_adf: Dict[str, Any], internal: bool = True) -> Dict[str, Any]:
+        """
+        Add a comment with Atlassian Document Format (ADF) to an existing Jira issue.
+        When internal=True (default), attaches the Jira Service Management 'sd.public.comment'
+        property so AWS diagnostic details and RCA notes stay internal to SRE/on-call responders
+        and are never sent to external portal customers.
+        """
+        payload: Dict[str, Any] = {"body": comment_adf}
+        if internal:
+            payload["properties"] = [
+                {
+                    "key": "sd.public.comment",
+                    "value": {"internal": True}
+                }
+            ]
+        logger.info(f"Adding {'internal ' if internal else ''}comment to Jira issue {issue_key}...")
+        try:
+            return self._request("POST", f"/rest/api/3/issue/{issue_key}/comment", payload)
+        except JiraClientError as e:
+            # Fallback cleanly if a non-JSM project rejects the sd.public.comment property
+            if internal and e.status_code == 400 and "properties" in (e.response_body or "").lower():
+                logger.warning(f"Retrying comment on {issue_key} without JSM internal property...")
+                return self._request("POST", f"/rest/api/3/issue/{issue_key}/comment", {"body": comment_adf})
+            raise
 
     def update_issue_labels(self, issue_key: str, add_labels: List[str]) -> Dict[str, Any]:
         """Add labels to an existing Jira issue."""
@@ -182,20 +243,39 @@ class JiraClient:
         return self._request("PUT", f"/rest/api/3/issue/{issue_key}", payload)
 
     def transition_issue(self, issue_key: str, transition_name: str) -> bool:
-        """Find and execute a workflow transition by name (e.g., 'In Progress', 'Done')."""
+        """Find and execute a workflow transition by name (e.g., 'Investigating', 'Work in progress', 'In Progress')."""
+        return self.transition_issue_any(issue_key, [transition_name])
+
+    def transition_issue_any(self, issue_key: str, transition_names: List[str]) -> bool:
+        """
+        Execute the first matching workflow transition from an ordered list of preferred names.
+        Supports Jira Service Management Incident response transitions ('Investigating',
+        'Work in progress', 'Under Review') as well as standard Jira transitions ('In Progress').
+        """
         try:
             transitions_data = self._request("GET", f"/rest/api/3/issue/{issue_key}/transitions")
             transitions = transitions_data.get("transitions", [])
-            for t in transitions:
-                if t.get("name", "").lower() == transition_name.lower():
-                    tid = t.get("id")
+            by_lower = {t.get("name", "").lower(): t for t in transitions if t.get("name")}
+            by_target_status = {
+                (t.get("to") or {}).get("name", "").lower(): t
+                for t in transitions
+                if (t.get("to") or {}).get("name")
+            }
+
+            for desired in transition_names:
+                key = desired.lower()
+                match = by_lower.get(key) or by_target_status.get(key)
+                if match:
+                    tid = match.get("id")
+                    tname = match.get("name")
                     self._request("POST", f"/rest/api/3/issue/{issue_key}/transitions", {"transition": {"id": tid}})
-                    logger.info(f"Transitioned issue {issue_key} using transition '{transition_name}' (id: {tid})")
+                    logger.info(f"Transitioned issue {issue_key} via '{tname}' (id: {tid})")
                     return True
-            logger.warning(f"Transition '{transition_name}' not available for issue {issue_key}")
+
+            logger.info(f"No matching transition from {transition_names} available for issue {issue_key}")
             return False
         except Exception as e:
-            logger.warning(f"Failed to transition issue {issue_key} to '{transition_name}': {str(e)}")
+            logger.warning(f"Failed to transition issue {issue_key}: {str(e)}")
             return False
 
 

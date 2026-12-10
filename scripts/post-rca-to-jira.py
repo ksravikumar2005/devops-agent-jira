@@ -38,8 +38,8 @@ def get_jira_client(secret_name: str, region: str) -> JiraClient:
         base_url=data.get("jira_base_url") or data.get("baseUrl"),
         user_email=data.get("jira_user_email") or data.get("email"),
         api_token=data.get("jira_api_token") or data.get("apiToken"),
-        default_project_key=data.get("jira_project_key", "KAN"),
-        default_issue_type=data.get("jira_issue_type", "Task")
+        default_project_key=data.get("jira_project_key", "INC"),
+        default_issue_type=data.get("jira_issue_type", "[System] Incident")
     )
 
 def get_mapped_issue_key(table_name: str, task_id: str, region: str) -> Optional[str]:

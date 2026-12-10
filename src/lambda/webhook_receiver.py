@@ -100,8 +100,8 @@ def get_jira_client() -> Optional[JiraClient]:
         base_url = data.get("jira_base_url") or data.get("baseUrl")
         user_email = data.get("jira_user_email") or data.get("email")
         api_token = data.get("jira_api_token") or data.get("apiToken")
-        project_key = data.get("jira_project_key", "KAN")
-        issue_type = data.get("jira_issue_type", "Task")
+        project_key = data.get("jira_project_key", "INC")
+        issue_type = data.get("jira_issue_type", "Incident")
 
         if base_url and user_email and api_token:
             _JIRA_CLIENT = JiraClient(
@@ -199,9 +199,9 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     now_iso = datetime.now(timezone.utc).isoformat()
 
     # --------------------------------------------------------------------------
-    # 1. Handle Issue Resolution / Closure
+    # 1. Handle Issue Resolution / Closure (Supports JSM Incident Response States)
     # --------------------------------------------------------------------------
-    if current_status_name in ["done", "resolved", "closed", "cancelled", "completed"]:
+    if current_status_name in ["done", "resolved", "closed", "cancelled", "canceled", "completed", "declined"]:
         logger.info(f"Issue {issue_key} status is '{current_status_name}'. Updating state in DynamoDB.")
         try:
             table.update_item(
@@ -242,8 +242,9 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 
     issue_type_name = fields.get("issuetype", {}).get("name", "").lower()
     priority_name = fields.get("priority", {}).get("name", "").lower()
-    is_alert_type = issue_type_name in ["incident", "alert", "problem"]
-    is_critical_priority = priority_name in ["highest", "critical", "p1", "blocker"]
+    # Matches Jira Service Management '[System] Incident', 'Incident', '[System] Problem', 'Problem', 'Alert', 'Major Incident'
+    is_alert_type = any(token in issue_type_name for token in ("incident", "alert", "problem"))
+    is_critical_priority = priority_name in ["highest", "critical", "p1", "blocker", "sev-1", "sev1"]
 
     logger.info(f"Trigger check for {issue_key}: is_command={is_command}, labels={raw_labels}, has_trigger_label={has_trigger_label}, issue_type={issue_type_name}, priority={priority_name}")
 
@@ -407,8 +408,9 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 "Open AWS DevOps Agent Space",
                 console_url
             ))
-            jira.add_comment(issue_key, ack_doc)
-            logger.info(f"Posted acknowledgment comment on Jira issue {issue_key}")
+            jira.add_comment(issue_key, ack_doc, internal=True)
+            jira.transition_issue_any(issue_key, ["Investigating", "Work in progress", "In Progress"])
+            logger.info(f"Posted internal acknowledgment note on Jira issue {issue_key}")
         except Exception as e:
             logger.warning(f"Could not post acknowledgment comment to Jira issue {issue_key}: {e}")
 
