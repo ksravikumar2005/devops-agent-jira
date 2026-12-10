@@ -21,14 +21,15 @@ This solution provides a complete, production-ready, bi-directional integration 
 ### 1. Inbound Investigation Trigger (Jira -> AWS DevOps Agent)
 Choose between **two supported inbound options** when you deploy:
 
-| Comparison | Option 1: AWS DevOps Agent Built-In Webhook + Jira Automation *(Recommended)* | Option 2: Lambda Webhook Receiver + Jira System Webhook |
+| Comparison | Option 1: Direct Jira Automation -> DevOps Agent Built-In Webhook | Option 2: Lambda Webhook Bridge -> DevOps Agent Webhook |
 | :--- | :--- | :--- |
-| **Inbound AWS infrastructure** | **None** (no public Lambda URL is created) | Public Lambda Function URL protected by a shared secret token |
-| **Authentication** | Native AWS DevOps Agent API Key (`Authorization: Bearer ...`) | 32-character shared secret token in URL query string (`?token=...`) |
+| **Inbound AWS infrastructure** | **None** (no public Lambda URL is created) | Lambda Function URL (`WebhookReceiver`) secured by a shared secret token |
+| **DevOps Agent webhook auth** | **API Key** (`Authorization: Bearer <token>`) | **HMAC-SHA256** (`x-amzn-event-timestamp` + `x-amzn-event-signature`) OR **API Key** (`Bearer`) |
+| **Ops Agent schema transform** | Formatted in Jira Automation JSON body | Lambda automatically converts raw Jira events (`created`, `updated`, `resolved`, `closed`) to the Ops Agent schema |
 | **Jira setup** | **Jira Automation** ("Send web request") | **Jira System Webhooks** (`Settings > System > Webhooks`) |
 | **Delivery troubleshooting** | Built-in **Jira Automation Audit Log** showing every request and HTTP response | CloudWatch Logs on `WebhookReceiver` Lambda |
-| **Supported triggers** | Issue created/updated, labels, issue types, priority, or comments via Automation rules | `/investigate` comments, labels (`aws-devops-agent`), `Incident` issue types, or `Highest`/`Critical` priority |
-| **Duplicate ticket prevention** | Outbound `EventHandler` links `incidentId` / `[Jira KAN-X]` back to the original ticket automatically | Pre-registered `taskId <-> KAN-X` mapping in DynamoDB |
+| **Supported triggers** | Issue created/updated, labels, issue types, priority, or comments via Automation rules | `/investigate` comments, labels (`aws-devops-agent`), `Incident` / `[System] Incident`, or `Highest`/`Critical` priority |
+| **Duplicate ticket prevention** | Outbound `EventHandler` links `incidentId` / `[Jira INC-X]` back to the original ticket automatically | Pre-registered `JIRA#INC-X` / `taskId <-> INC-X` mapping in DynamoDB |
 
 * **Instant Tracking & Updates**: In both options, AWS DevOps Agent posts a confirmation comment on the original Jira ticket with the **Task ID** and AWS Console link, then posts progress updates and the final Root Cause Analysis (RCA) back onto that same ticket.
 
@@ -178,11 +179,11 @@ flowchart LR
         EH1 -->|"Ack, Progress, Final RCA on Same Ticket"| J1
     end
 
-    subgraph Option2["Option 2: Lambda Webhook Receiver (Jira System Webhooks)"]
+    subgraph Option2["Option 2: Lambda Webhook Bridge (HMAC-SHA256 or API Key)"]
         direction LR
         J2["Atlassian Jira Cloud"] -->|"System Webhook + ?token=..."| WH2["WebhookReceiver Lambda URL"]
-        WH2 -->|"create-backlog-task"| DA2["AWS DevOps Agent Space"]
-        WH2 -->|"Immediate Ack"| J2
+        WH2 -->|"Ops Agent JSON + HMAC-SHA256 or Bearer"| DA2["AWS DevOps Agent Space"]
+        WH2 -->|"Immediate Ack (when sync)"| J2
         DA2 -->|"aws.aidevops events"| EB2["Amazon EventBridge Rule"]
         EB2 --> EH2["EventHandler Lambda"]
         EH2 <--> DDB2["Amazon DynamoDB"]
@@ -382,8 +383,12 @@ Follow the five sequenced steps below to configure, deploy, secure, and verify t
    - **Target Region**: Confirm `us-east-1`.
    - **Agent Space**: Enter your Space Name or Space ID (e.g. `jira-integration`).
    - **Inbound Trigger Option**:
-     - Choose **`1`** for **Option 1: AWS DevOps Agent Built-In Webhook + Jira Automation** *(Recommended, no public Lambda URL created)*.
-     - Choose **`2`** for **Option 2: Lambda Webhook Receiver + Jira System Webhook** *(supports `/investigate` comments and Jira System Webhooks)*.
+     - Choose **`1`** for **Option 1: Direct Jira Automation -> AWS DevOps Agent Built-In Webhook (API Key / Bearer)** *(no public Lambda URL created)*.
+     - Choose **`2`** for **Option 2: Lambda Webhook Bridge -> AWS DevOps Agent Webhook (HMAC-SHA256 or API Key)** *(required for HMAC-SHA256 signing and Jira System Webhooks)*.
+   - **AWS DevOps Agent Built-In Webhook**:
+     - Enter your **DevOps Agent Webhook URL** (from AWS Console: **AWS DevOps Agent > Agent Space > Capabilities > Webhooks**).
+     - Select **Authentication Type**: `1` for **HMAC-SHA256** (`x-amzn-event-timestamp` + `x-amzn-event-signature` headers; automatically enables Option 2 Lambda Bridge so Lambda signs requests on Jira's behalf) or `2` for **API Key** (`Authorization: Bearer <token>`).
+     - Paste your **HMAC Secret** or **API Key** (stored encrypted in AWS Secrets Manager).
    - **Jira Space Template**:
      - Choose **`1`** for **Jira Software (Kanban)** *(defaults to `Task`/`Bug` and standard comments)*.
      - Choose **`2`** for **Jira Service Management (Incident response)** *(defaults to `[System] Incident` / `Incident` and private internal responder notes)*.
@@ -410,7 +415,10 @@ Follow the five sequenced steps below to configure, deploy, secure, and verify t
 ```bash
 export AWS_REGION="us-east-1"
 export AGENT_SPACE_NAME="DevOpsSpace-Prod" # Or export AGENT_SPACE_ID="..."
-export INBOUND_MODE="native"               # "native" (Option 1) or "lambda" (Option 2)
+export INBOUND_MODE="lambda"               # "native" (Option 1 API Key) or "lambda" (Option 2 HMAC or API Key)
+export DEVOPS_AGENT_WEBHOOK_URL="https://..."
+export DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="hmac" # "hmac" (HMAC-SHA256) or "api_key" (Bearer token)
+export DEVOPS_AGENT_WEBHOOK_SECRET="your_hmac_secret_or_api_key"
 export JIRA_SPACE_TYPE="jsm"               # "kanban" (Jira Software) or "jsm" (Incident response)
 export JIRA_URL="https://mycompany.atlassian.net"
 export JIRA_EMAIL="admin@mycompany.com"
@@ -489,9 +497,14 @@ This option connects Jira directly to your AWS DevOps Agent Space using native B
 
 ---
 
-#### Option 2: Lambda Webhook Receiver + Jira System Webhook
+#### Option 2: Lambda Webhook Bridge -> AWS DevOps Agent Webhook (HMAC-SHA256 or API Key)
 
-Use this option if you prefer standard Jira System Webhooks and want built-in `/investigate` comment commands without configuring Jira Automation rules.
+Use this option if you selected **HMAC-SHA256** authentication on your AWS DevOps Agent Webhook (since Jira cannot compute dynamic HMAC-SHA256 signatures natively), or if you prefer standard Jira System Webhooks with built-in `/investigate` comment commands.
+
+How the Lambda Bridge works:
+1. Jira System Webhooks send raw Jira events (`created`, `updated`, `resolved`, `closed`, `/investigate`) to your secured Lambda URL (`?token=...`).
+2. `WebhookReceiver` Lambda transforms the Jira event into the exact AWS DevOps Agent Incident Webhook schema (`eventType`, `incidentId`, `action`, `priority`, `title`, `description`, `timestamp`, `service`, `data`).
+3. Lambda signs the serialized JSON payload with **HMAC-SHA256** (`base64(hmac_sha256(secret, "<timestamp>:<payload_json>"))`) in `x-amzn-event-timestamp` and `x-amzn-event-signature` headers (or attaches `Authorization: Bearer <API_KEY>` if `api_key` auth was selected) and posts it to your AWS DevOps Agent Webhook URL.
 
 1. Retrieve your full secured URL from CloudFormation & Secrets Manager:
    ```bash

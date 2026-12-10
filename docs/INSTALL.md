@@ -143,9 +143,10 @@ Before beginning deployment, ensure you have the following:
 ### 3.2: Follow the Interactive Prompts
 1. **Target Region**: Confirm your AWS region (`us-east-1`).
 2. **Agent Space**: Enter your Space Name (`jira-integration`) or Space ID.
-3. **Inbound Trigger Option**:
-   - Choose **`1`** for **Option 1: AWS DevOps Agent Built-In Webhook + Jira Automation** *(Recommended, no public Lambda URL created)*.
-   - Choose **`2`** for **Option 2: Lambda Webhook Receiver + Jira System Webhook** *(supports `/investigate` comments and Jira System Webhooks)*.
+3. **Inbound Trigger Option & DevOps Agent Webhook**:
+   - Choose **`1`** for **Option 1: Direct Jira Automation -> AWS DevOps Agent Built-In Webhook (API Key / Bearer)** *(no public Lambda URL created)*.
+   - Choose **`2`** for **Option 2: Lambda Webhook Bridge -> AWS DevOps Agent Webhook (HMAC-SHA256 or API Key)** *(required for HMAC-SHA256 signing and Jira System Webhooks)*.
+   - Enter your **AWS DevOps Agent Webhook URL** (from **Agent Space > Capabilities > Webhooks**), select **HMAC-SHA256** or **API Key** authentication, and paste your secret/key (stored encrypted in AWS Secrets Manager). If you select HMAC-SHA256 while in Option 1, the wizard automatically switches to Option 2 so Lambda signs Jira payloads on Jira's behalf.
 4. **Jira Space Template**:
    - Choose **`1`** for **Jira Software (Kanban)** *(defaults to `Task`/`Bug` and standard comments)*.
    - Choose **`2`** for **Jira Service Management (Incident response)** *(defaults to `[System] Incident`/`Incident` and private internal responder notes)*.
@@ -214,7 +215,9 @@ Follow the instructions below for the inbound option you selected in Step 3.
 
 ---
 
-### Option 2: Lambda Webhook Receiver + Jira System Webhook
+### Option 2: Lambda Webhook Bridge -> AWS DevOps Agent Webhook (HMAC-SHA256 or API Key)
+
+Use this option when your AWS DevOps Agent Webhook uses **HMAC-SHA256** (`x-amzn-event-timestamp` + `x-amzn-event-signature`) or when using Jira System Webhooks. The Lambda receiver validates Jira's shared secret token, transforms the Jira payload into the exact AWS DevOps Agent incident schema (`eventType`, `incidentId`, `action`, `priority`, `title`, `description`, `timestamp`, `service`, `data`), signs it with HMAC-SHA256 or Bearer API Key, and forwards it to your DevOps Agent Webhook URL.
 
 #### 4.1: Retrieve the Secured Webhook URL
 ```bash

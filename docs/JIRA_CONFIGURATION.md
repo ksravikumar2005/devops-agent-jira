@@ -128,9 +128,11 @@ This option requires **no public AWS Lambda URL**, uses native AWS DevOps Agent 
 
 ---
 
-### Option 2: Lambda Webhook Receiver + Jira System Webhook
+### Option 2: Lambda Webhook Bridge -> AWS DevOps Agent Webhook (HMAC-SHA256 or API Key)
 
-Use this option if you deployed the stack with `DeployWebhookReceiver=true` (`INBOUND_MODE=lambda`) and prefer Jira System Webhooks with built-in `/investigate` comment handling.
+Use this option if your AWS DevOps Agent Webhook uses **HMAC-SHA256** authentication (`x-amzn-event-timestamp` + `x-amzn-event-signature`), since Jira Cloud cannot compute dynamic HMAC-SHA256 signatures natively, or if you prefer Jira System Webhooks with `/investigate` comment handling.
+
+The `WebhookReceiver` Lambda receives raw Jira System Webhook payloads, maps them into the exact AWS DevOps Agent incident JSON schema (`eventType`, `incidentId`, `action`, `priority`, `title`, `description`, `timestamp`, `service`, `data`), signs each request with your stored HMAC secret (or Bearer API Key), and forwards it to your AWS DevOps Agent Webhook URL.
 
 #### Step 5.1B: Retrieve the Secured Webhook URL
 The Lambda Function URL is protected with a **cryptographic shared secret token** stored in AWS Secrets Manager (`devops-agent/jira-credentials`). Any incoming webhook request lacking this valid token is immediately rejected with **HTTP 403 Forbidden**.

@@ -73,18 +73,21 @@ while [[ "$#" -gt 0 ]]; do
             echo "  -h, --help                      Show this help message and exit"
             echo ""
             echo "Supported Environment Variables:"
-            echo "  AWS_REGION              Target AWS Region (e.g. us-east-1)"
-            echo "  AGENT_SPACE_ID          AWS DevOps Agent Space ID (or AGENT_SPACE_NAME)"
-            echo "  INBOUND_MODE            'native' (DevOps Agent built-in webhook + Jira Automation)"
-            echo "                          or 'lambda' (Lambda Webhook Receiver + Jira System Webhook)"
-            echo "  JIRA_SPACE_TYPE         'kanban' (Jira Software Kanban) or 'jsm' (Jira Service Management Incident response)"
-            echo "  JIRA_URL                Atlassian Jira Cloud base URL (https://<org>.atlassian.net)"
-            echo "  JIRA_EMAIL              Atlassian Admin / User Email"
-            echo "  JIRA_TOKEN              Atlassian API Token"
-            echo "  JIRA_PROJECT            Jira Project Key (e.g. KAN for Kanban, INC for Incident response)"
-            echo "  JIRA_ISSUE_TYPE         Jira Issue Type (e.g. Task for Kanban, Incident/[System] Incident for JSM)"
-            echo "  TEST_SCENARIO           Verification scenario (1=Outbound, 2=Inbound, 3=Skip)"
-            echo "  NON_INTERACTIVE         Enable headless mode (true/false, default: false)"
+            echo "  AWS_REGION                      Target AWS Region (e.g. us-east-1)"
+            echo "  AGENT_SPACE_ID                  AWS DevOps Agent Space ID (or AGENT_SPACE_NAME)"
+            echo "  INBOUND_MODE                    'native' (Direct Jira Automation -> DevOps Agent Webhook, API Key)"
+            echo "                                  or 'lambda' (Lambda Bridge -> DevOps Agent Webhook, HMAC-SHA256 or API Key)"
+            echo "  DEVOPS_AGENT_WEBHOOK_URL        AWS DevOps Agent built-in Webhook URL (Capabilities > Webhooks)"
+            echo "  DEVOPS_AGENT_WEBHOOK_AUTH_TYPE  'hmac' (HMAC-SHA256 headers) or 'api_key' (Bearer Authorization header)"
+            echo "  DEVOPS_AGENT_WEBHOOK_SECRET     HMAC shared secret or API Key for the DevOps Agent Webhook"
+            echo "  JIRA_SPACE_TYPE                 'kanban' (Jira Software Kanban) or 'jsm' (Jira Service Management Incident response)"
+            echo "  JIRA_URL                        Atlassian Jira Cloud base URL (https://<org>.atlassian.net)"
+            echo "  JIRA_EMAIL                      Atlassian Admin / User Email"
+            echo "  JIRA_TOKEN                      Atlassian API Token"
+            echo "  JIRA_PROJECT                    Jira Project Key (e.g. KAN for Kanban, INC for Incident response)"
+            echo "  JIRA_ISSUE_TYPE                 Jira Issue Type (e.g. Task for Kanban, Incident/[System] Incident for JSM)"
+            echo "  TEST_SCENARIO                   Verification scenario (1=Outbound, 2=Inbound, 3=Skip)"
+            echo "  NON_INTERACTIVE                 Enable headless mode (true/false, default: false)"
             exit 0
             ;;
         *)
@@ -254,17 +257,17 @@ else
     fi
 fi
 
-# Select Inbound Integration Option (Option 1: Native DevOps Agent Webhook vs Option 2: Lambda Webhook Receiver)
+# Select Inbound Integration Option (Option 1: Native DevOps Agent Webhook vs Option 2: Lambda Webhook Bridge)
 echo -e "\n  ${CYAN}Select Inbound Trigger Architecture (Jira -> AWS DevOps Agent):${NC}"
-echo -e "    ${BOLD}1) AWS DevOps Agent Built-In Webhook + Jira Automation (Recommended)${NC}"
+echo -e "    ${BOLD}1) Direct: Jira Automation -> AWS DevOps Agent Built-In Webhook (API Key / Bearer)${NC}"
 echo -e "       - No public Lambda URL is created in your AWS account."
-echo -e "       - Jira Automation sends requests directly to your Agent Space Webhook with Bearer API Key auth."
+echo -e "       - Jira Automation sends the Ops Agent JSON schema directly with 'Authorization: Bearer <API_KEY>'."
 echo -e "       - Includes built-in Jira Automation Audit Logs for easy troubleshooting."
 echo -e ""
-echo -e "    ${BOLD}2) Lambda Webhook Receiver + Jira System Webhook${NC}"
-echo -e "       - Deploys a Lambda Function URL secured with a 32-character shared secret token."
-echo -e "       - Works with Jira System Webhooks and supports '/investigate' comments and labels."
-echo -e "       - Note: Outbound EventHandler automatically supports Option 1 as well.\n"
+echo -e "    ${BOLD}2) Lambda Bridge: Jira System Webhook -> Lambda -> AWS DevOps Agent Webhook (HMAC-SHA256 or API Key)${NC}"
+echo -e "       - Required if you want HMAC-SHA256 request signing (x-amzn-event-timestamp + x-amzn-event-signature)."
+echo -e "       - Transforms raw Jira System Webhooks into the exact Ops Agent incident schema (created/updated/resolved/closed)."
+echo -e "       - Also supports '/investigate' comments and falls back to create-backlog-task if no webhook URL is set.\n"
 
 if [ -n "$INBOUND_MODE" ]; then
     INBOUND_MODE=$(echo "$INBOUND_MODE" | tr '[:upper:]' '[:lower:]')
@@ -287,12 +290,91 @@ else
     fi
 fi
 
+# Configure AWS DevOps Agent Built-In Webhook URL and Authentication (HMAC-SHA256 or API Key)
+EXISTING_SECRET_JSON="{}"
+if aws secretsmanager describe-secret --secret-id "$SECRET_NAME" --region "$TARGET_REGION" &>/dev/null; then
+    EXISTING_SECRET_JSON=$(aws secretsmanager get-secret-value --secret-id "$SECRET_NAME" --region "$TARGET_REGION" --query "SecretString" --output text 2>/dev/null || echo "{}")
+fi
+
+EXISTING_DA_WEBHOOK_URL=$(echo "$EXISTING_SECRET_JSON" | jq -r '.devops_agent_webhook_url // empty' 2>/dev/null || echo "")
+EXISTING_DA_WEBHOOK_AUTH=$(echo "$EXISTING_SECRET_JSON" | jq -r '.devops_agent_webhook_auth_type // empty' 2>/dev/null || echo "")
+EXISTING_DA_WEBHOOK_SECRET=$(echo "$EXISTING_SECRET_JSON" | jq -r '.devops_agent_webhook_secret // empty' 2>/dev/null || echo "")
+
+DEVOPS_AGENT_WEBHOOK_URL="${DEVOPS_AGENT_WEBHOOK_URL:-$EXISTING_DA_WEBHOOK_URL}"
+DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE:-$EXISTING_DA_WEBHOOK_AUTH}"
+DEVOPS_AGENT_WEBHOOK_SECRET="${DEVOPS_AGENT_WEBHOOK_SECRET:-$EXISTING_DA_WEBHOOK_SECRET}"
+
+echo -e "\n  ${CYAN}Configure AWS DevOps Agent Built-In Webhook (Capabilities > Webhooks):${NC}"
+echo -e "  Find this in AWS Console: AWS DevOps Agent > Agent Space (${AGENT_SPACE_ID}) > Capabilities > Webhooks."
+
+if [ "$NON_INTERACTIVE" = true ]; then
+    if [ -z "$DEVOPS_AGENT_WEBHOOK_AUTH_TYPE" ]; then
+        if [ "$INBOUND_MODE" = "native" ]; then
+            DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="api_key"
+        else
+            DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="hmac"
+        fi
+    fi
+else
+    read -rp "AWS DevOps Agent Webhook URL (leave blank to skip/configure later) [${DEVOPS_AGENT_WEBHOOK_URL}]: " INPUT_DA_URL
+    DEVOPS_AGENT_WEBHOOK_URL="${INPUT_DA_URL:-$DEVOPS_AGENT_WEBHOOK_URL}"
+
+    if [ -n "$DEVOPS_AGENT_WEBHOOK_URL" ]; then
+        if [ "$INBOUND_MODE" = "native" ]; then
+            DEFAULT_AUTH_CHOICE="2"
+        else
+            DEFAULT_AUTH_CHOICE="1"
+        fi
+        if [ "$DEVOPS_AGENT_WEBHOOK_AUTH_TYPE" = "hmac" ]; then
+            DEFAULT_AUTH_CHOICE="1"
+        elif [ "$DEVOPS_AGENT_WEBHOOK_AUTH_TYPE" = "api_key" ]; then
+            DEFAULT_AUTH_CHOICE="2"
+        fi
+
+        echo -e "  Select DevOps Agent Webhook Authentication Type:"
+        echo -e "    ${BOLD}1) HMAC-SHA256${NC} (x-amzn-event-timestamp + x-amzn-event-signature headers; requires Option 2 Lambda bridge)"
+        echo -e "    ${BOLD}2) API Key${NC} (Authorization: Bearer <token>; works with both Option 1 Jira Automation and Option 2 Lambda bridge)"
+        read -rp "Select webhook auth type [1=HMAC / 2=API Key] (default: ${DEFAULT_AUTH_CHOICE}): " AUTH_CHOICE
+        AUTH_CHOICE="${AUTH_CHOICE:-$DEFAULT_AUTH_CHOICE}"
+
+        if [ "$AUTH_CHOICE" = "1" ]; then
+            DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="hmac"
+            if [ "$INBOUND_MODE" = "native" ]; then
+                echo -e "  ${YELLOW}Notice: Jira Automation cannot compute HMAC-SHA256 signatures directly.${NC}"
+                echo -e "  ${GREEN}[OK] Switching to Option 2 (Lambda Bridge) so Lambda signs Jira payloads with HMAC-SHA256 for AWS DevOps Agent.${NC}"
+                INBOUND_MODE="lambda"
+            fi
+        else
+            DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="api_key"
+        fi
+
+        if [ -n "$DEVOPS_AGENT_WEBHOOK_SECRET" ]; then
+            read -s -rp "DevOps Agent Webhook ${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE^^} Secret/Key [press Enter to keep existing]: " INPUT_DA_SECRET
+            echo ""
+            DEVOPS_AGENT_WEBHOOK_SECRET="${INPUT_DA_SECRET:-$DEVOPS_AGENT_WEBHOOK_SECRET}"
+        else
+            read -s -rp "DevOps Agent Webhook ${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE^^} Secret/Key: " DEVOPS_AGENT_WEBHOOK_SECRET
+            echo ""
+        fi
+        echo -e "  ${GREEN}[OK] Configured AWS DevOps Agent Webhook (Auth: ${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE}).${NC}"
+    else
+        DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE:-api_key}"
+        echo -e "  ${YELLOW}Notice: No DevOps Agent Webhook URL entered now. You can add it later in Secrets Manager (${SECRET_NAME}).${NC}"
+    fi
+fi
+
+# Normalize auth type value
+DEVOPS_AGENT_WEBHOOK_AUTH_TYPE=$(echo "${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE:-api_key}" | tr '[:upper:]' '[:lower:]')
+if [ "$DEVOPS_AGENT_WEBHOOK_AUTH_TYPE" != "hmac" ]; then
+    DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="api_key"
+fi
+
 if [ "$INBOUND_MODE" = "native" ]; then
     DEPLOY_WEBHOOK_RECEIVER="false"
-    echo -e "  ${GREEN}[OK] Option 1 selected: AWS DevOps Agent Built-In Webhook + Jira Automation (no public Lambda URL).${NC}"
+    echo -e "  ${GREEN}[OK] Option 1 selected: Direct Jira Automation -> AWS DevOps Agent Built-In Webhook (no public Lambda URL).${NC}"
 else
     DEPLOY_WEBHOOK_RECEIVER="true"
-    echo -e "  ${GREEN}[OK] Option 2 selected: Lambda Webhook Receiver + Jira System Webhook.${NC}"
+    echo -e "  ${GREEN}[OK] Option 2 selected: Lambda Webhook Bridge -> AWS DevOps Agent (Auth: ${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE}).${NC}"
 fi
 
 # ------------------------------------------------------------------------------
@@ -500,6 +582,9 @@ SECRET_PAYLOAD=$(jq -n \
   --arg itype "$JIRA_ISSUE_TYPE" \
   --arg stype "$JIRA_SPACE_TYPE" \
   --arg wsec "$WEBHOOK_SECRET_TOKEN" \
+  --arg da_url "$DEVOPS_AGENT_WEBHOOK_URL" \
+  --arg da_auth "$DEVOPS_AGENT_WEBHOOK_AUTH_TYPE" \
+  --arg da_sec "$DEVOPS_AGENT_WEBHOOK_SECRET" \
   '{
     jira_base_url: $url,
     jira_user_email: $email,
@@ -507,7 +592,10 @@ SECRET_PAYLOAD=$(jq -n \
     jira_project_key: $proj,
     jira_issue_type: $itype,
     jira_space_type: $stype,
-    webhook_secret_token: $wsec
+    webhook_secret_token: $wsec,
+    devops_agent_webhook_url: $da_url,
+    devops_agent_webhook_auth_type: $da_auth,
+    devops_agent_webhook_secret: $da_sec
   }')
 
 if aws secretsmanager describe-secret --secret-id "$SECRET_NAME" --region "$TARGET_REGION" &>/dev/null; then
@@ -783,23 +871,65 @@ elif [ "$TEST_CHOICE" = "2" ]; then
               "$SECURED_WEBHOOK_URL" 2>/dev/null || echo "{}")
 
             TRIGGERED_TASK=$(echo "$WEBHOOK_RESP" | jq -r '.taskId // empty' 2>/dev/null || echo "")
+            DISPATCHED_VIA=$(echo "$WEBHOOK_RESP" | jq -r '.dispatchedVia // empty' 2>/dev/null || echo "")
+            WEBHOOK_STATUS=$(echo "$WEBHOOK_RESP" | jq -r '.status // empty' 2>/dev/null || echo "")
 
-            if [ -n "$TRIGGERED_TASK" ]; then
-                echo -e "  ${GREEN}[OK] Secured Webhook successfully triggered AWS DevOps Agent!${NC}"
-                echo -e "  Initiated DevOps Agent Task ID: ${BOLD}${TRIGGERED_TASK}${NC}"
-                echo -e "  DevOps Agent has acknowledged and replied to Jira issue ${BOLD}${NEW_ISSUE_KEY}${NC}."
+            if [ "$WEBHOOK_STATUS" = "triggered" ]; then
+                echo -e "  ${GREEN}[OK] Lambda Webhook Bridge successfully dispatched to AWS DevOps Agent!${NC}"
+                echo -e "  Dispatch Method:   ${BOLD}${DISPATCHED_VIA:-webhook}${NC}"
+                if [ -n "$TRIGGERED_TASK" ]; then
+                    echo -e "  DevOps Task ID:    ${BOLD}${TRIGGERED_TASK}${NC}"
+                else
+                    echo -e "  DevOps Task ID:    ${BOLD}Queued asynchronously (EventHandler will post Ack + RCA on ${NEW_ISSUE_KEY})${NC}"
+                fi
 
                 echo -e "\n${GREEN}======================================================================${NC}"
                 echo -e "${GREEN}${BOLD} SUCCESS! Inbound Flow from Jira to AWS DevOps Agent is Active!     ${NC}"
                 echo -e "${GREEN}======================================================================${NC}"
                 echo -e "  Jira Ticket:       ${BOLD}${NEW_ISSUE_KEY}${NC}"
-                echo -e "  DevOps Task ID:    ${BOLD}${TRIGGERED_TASK}${NC}"
                 echo -e "  Live Ticket URL:   ${BLUE}${BOLD}${JIRA_URL}/browse/${NEW_ISSUE_KEY}${NC}"
-                echo -e "  Console Deep Link: https://${TARGET_REGION}.console.aws.amazon.com/aidevops/home?region=${TARGET_REGION}#/spaces/${AGENT_SPACE_ID}/tasks/${TRIGGERED_TASK}"
                 echo -e "======================================================================\n"
             else
                 echo -e "  ${YELLOW}Webhook response:${NC} ${WEBHOOK_RESP}"
             fi
+        elif [ -n "$DEVOPS_AGENT_WEBHOOK_URL" ] && [ -n "$DEVOPS_AGENT_WEBHOOK_SECRET" ]; then
+            echo -e "\n  [Step 2] Sending live schema-compliant incident payload directly to AWS DevOps Agent Webhook..."
+            python3 - "$DEVOPS_AGENT_WEBHOOK_URL" "$DEVOPS_AGENT_WEBHOOK_AUTH_TYPE" "$DEVOPS_AGENT_WEBHOOK_SECRET" "$NEW_ISSUE_KEY" "$INCIDENT_SUMMARY" "$INCIDENT_DESC" "$JIRA_PROJECT" << 'PYEOF'
+import sys, json, hmac, hashlib, base64, urllib.request, urllib.error
+from datetime import datetime, timezone
+
+url, auth_type, secret, issue_key, summary, desc, proj = sys.argv[1:8]
+ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+payload = {
+    "eventType": "incident",
+    "incidentId": issue_key,
+    "action": "created",
+    "priority": "HIGH",
+    "title": f"[Jira {issue_key}] {summary}",
+    "description": desc,
+    "timestamp": ts,
+    "service": proj,
+    "data": {"jiraIssueKey": issue_key, "projectKey": proj}
+}
+body = json.dumps(payload, separators=(",", ":"))
+headers = {"Content-Type": "application/json", "Accept": "application/json"}
+if auth_type == "hmac":
+    sig = base64.b64encode(hmac.new(secret.encode("utf-8"), f"{ts}:{body}".encode("utf-8"), hashlib.sha256).digest()).decode("utf-8")
+    headers["x-amzn-event-timestamp"] = ts
+    headers["x-amzn-event-signature"] = sig
+else:
+    headers["Authorization"] = f"Bearer {secret}"
+
+req = urllib.request.Request(url, data=body.encode("utf-8"), headers=headers, method="POST")
+try:
+    with urllib.request.urlopen(req, timeout=15) as r:
+        print(f"  [OK] AWS DevOps Agent Webhook accepted {issue_key} (HTTP {r.status}): {r.read().decode('utf-8')[:300]}")
+except urllib.error.HTTPError as e:
+    print(f"  [WARNING] AWS DevOps Agent Webhook returned HTTP {e.code}: {e.read().decode('utf-8')[:300]}")
+except Exception as e:
+    print(f"  [WARNING] Error calling AWS DevOps Agent Webhook: {e}")
+PYEOF
+            echo -e "  EventHandler will automatically correlate ${BOLD}${NEW_ISSUE_KEY}${NC} and post Ack, progress, and RCA back to that ticket!"
         else
             echo -e "\n  [Step 2] Option 1 (AWS DevOps Agent Built-In Webhook) Verification:"
             echo -e "  If your Jira Automation rule is already enabled, check the rule's ${BOLD}Audit log${NC} in Jira"
@@ -829,13 +959,16 @@ echo -e "  DynamoDB State Table:   ${BOLD}${TABLE_NAME}${NC}"
 echo -e "  EventBridge Rule:       ${BOLD}${STACK_NAME}-InvestigationRule${NC}"
 echo -e "  Lambda Event Handler:   ${BOLD}${LAMBDA_FUNCTION_NAME}${NC}"
 echo -e "  Jira Project:           ${BOLD}${JIRA_PROJECT} (${JIRA_URL})${NC}"
+if [ -n "$DEVOPS_AGENT_WEBHOOK_URL" ]; then
+    echo -e "  DevOps Agent Webhook:   ${BOLD}${DEVOPS_AGENT_WEBHOOK_URL}${NC} (Auth: ${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE})"
+fi
 
 if [ "$INBOUND_MODE" = "native" ]; then
-    echo -e "\n${CYAN}--- Option 1: AWS DevOps Agent Built-In Webhook + Jira Automation ---${NC}"
+    echo -e "\n${CYAN}--- Option 1: Direct Jira Automation -> AWS DevOps Agent Built-In Webhook ---${NC}"
     echo -e "  No public AWS Lambda Function URL was created."
     echo -e "  To finish connecting Jira -> AWS DevOps Agent:"
-    echo -e "  1. In AWS Console, open AWS DevOps Agent > Agent Space (${AGENT_SPACE_ID}) > Capabilities > Webhooks > Add."
-    echo -e "  2. Choose 'API Key (Bearer Token)' authentication and copy the Webhook URL and API Key."
+    echo -e "  1. In AWS Console, open AWS DevOps Agent > Agent Space (${AGENT_SPACE_ID}) > Capabilities > Webhooks."
+    echo -e "  2. Select 'API Key' authentication and copy your Webhook URL and Bearer API Key."
     echo -e "  3. In Jira, go to Project settings > Automation (or Settings > System > Global automation) > Create rule."
     if [ "$JIRA_SPACE_TYPE" = "jsm" ]; then
         echo -e "  4. Trigger: 'Work item created' (Condition: Work type equals '[System] Incident' or 'Incident', no label required)."
@@ -843,19 +976,23 @@ if [ "$INBOUND_MODE" = "native" ]; then
         echo -e "  4. Trigger: 'Work item created' (Condition: Labels contains any of 'aws-devops-agent', 'incident', 'alert')."
     fi
     echo -e "  5. Action: 'Send web request':"
-    echo -e "     - Web request URL: <Your AWS DevOps Agent Space Webhook URL>"
+    echo -e "     - Web request URL: ${DEVOPS_AGENT_WEBHOOK_URL:-<Your AWS DevOps Agent Space Webhook URL>}"
     echo -e "     - HTTP method: POST"
     echo -e "     - Header: Authorization = Bearer <Your DevOps Agent API Key>"
-    echo -e "     - Custom data JSON body: see README.md Step 4 (Option 1) for the exact copy-paste template."
+    echo -e "     - Custom data JSON body: matches Ops Agent incident schema (see README.md Step 4 Option 1)."
     echo -e "  6. Turn on the rule and use Jira Automation's built-in Audit Log to verify deliveries!"
 elif [ -n "$WEBHOOK_URL" ] && [ "$WEBHOOK_URL" != "None" ]; then
     SECURED_WEBHOOK_URL="${WEBHOOK_URL}?token=${WEBHOOK_SECRET_TOKEN}"
-    echo -e "\n${CYAN}--- Option 2: Lambda Webhook Receiver + Jira System Webhook ---${NC}"
-    echo -e "  Secured Webhook URL:    ${BOLD}${SECURED_WEBHOOK_URL}${NC}"
+    echo -e "\n${CYAN}--- Option 2: Lambda Webhook Bridge -> AWS DevOps Agent (${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE}) ---${NC}"
+    echo -e "  Secured Lambda URL:     ${BOLD}${SECURED_WEBHOOK_URL}${NC}"
     echo -e "  Shared Secret Token:    ${BOLD}${WEBHOOK_SECRET_TOKEN}${NC}"
+    if [ -n "$DEVOPS_AGENT_WEBHOOK_URL" ]; then
+        echo -e "  Forwards to Ops Agent:  ${BOLD}${DEVOPS_AGENT_WEBHOOK_URL}${NC} (Auth: ${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE})"
+        echo -e "  Note: Lambda automatically converts Jira events to the Ops Agent schema and signs requests with ${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE}."
+    fi
     echo -e "  To register in Jira:"
     echo -e "  1. In Jira, navigate to Settings (gear icon) > System > Webhooks."
-    echo -e "  2. Click '+ Create a Webhook' and paste the full Secured URL above (including '?token=...')."
+    echo -e "  2. Click '+ Create a Webhook' and paste the full Secured Lambda URL above (including '?token=...')."
     echo -e "  3. Leave the separate 'Secret' box blank, check 'Issue: created, updated' and 'Comment: created'."
     echo -e "  4. Scroll to the bottom and click 'Create'."
     echo -e "  5. Any unauthorized requests without this token are automatically rejected with HTTP 403 Forbidden!"

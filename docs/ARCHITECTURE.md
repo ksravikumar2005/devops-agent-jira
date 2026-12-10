@@ -9,8 +9,8 @@ This document details the architectural design, event lifecycles, and data contr
 This solution operates as a bi-directional, closed-loop incident bridge with **two supported inbound trigger options**:
 
 1. **Inbound Trigger (Jira -> AWS DevOps Agent)**:
-   - **Option 1 (Recommended: Built-In DevOps Agent Webhook + Jira Automation)**: Jira Automation ("Send web request") sends an authenticated `POST` request (`Authorization: Bearer <API_KEY>`) directly to the **AWS DevOps Agent Space Webhook**. No public AWS Lambda Function URL is provisioned.
-   - **Option 2 (Lambda Webhook Receiver + Jira System Webhook)**: Jira System Webhooks send events to a `WebhookReceiver` Lambda Function URL protected by a 32-character shared secret token (`?token=...`), supporting `/investigate` comments, labels, and priority triggers.
+   - **Option 1 (Direct Jira Automation -> Built-In DevOps Agent Webhook, API Key)**: Jira Automation ("Send web request") sends an Ops Agent schema `POST` request (`Authorization: Bearer <API_KEY>`) directly to the **AWS DevOps Agent Space Webhook**. No public AWS Lambda Function URL is provisioned.
+   - **Option 2 (Lambda Webhook Bridge -> Built-In DevOps Agent Webhook, HMAC-SHA256 or API Key)**: Jira System Webhooks send raw Jira events to `WebhookReceiver` Lambda (protected by a 32-character `?token=...` secret). Lambda transforms the Jira event into the exact Ops Agent incident JSON schema (`eventType`, `incidentId`, `action`, `priority`, `title`, `description`, `timestamp`, `service`, `data`), signs it with **HMAC-SHA256** (`x-amzn-event-timestamp` + `x-amzn-event-signature` over `"<timestamp>:<payload_json>"`) or attaches `Authorization: Bearer <API_KEY>`, and forwards it to the AWS DevOps Agent Webhook URL. If no DevOps Agent Webhook URL is configured, it falls back to `create_backlog_task`.
 2. **Outbound Creation & Updates (AWS DevOps Agent -> Jira)**: Whenever an investigation runs in AWS DevOps Agent, `EventHandler` receives native `aws.aidevops` events via EventBridge.
    - If the investigation came from Jira (Option 1 via `incidentId`/`[Jira KAN-X]` correlation, or Option 2 via DynamoDB pre-registration), `EventHandler` posts progress updates and the final Root Cause Analysis (RCA) directly onto that **existing** Jira ticket.
    - If the investigation came from a **non-Jira source** (CloudWatch Alarms, AWS Console, CLI, third-party monitoring), `EventHandler` automatically creates a new tracking ticket in Jira and streams all updates and RCA into it.
@@ -19,8 +19,8 @@ This solution operates as a bi-directional, closed-loop incident bridge with **t
 flowchart LR
     SRC["Non-Jira Alert Sources (CloudWatch, Console, CLI)"] -->|"Triggers Investigation"| DA["AWS DevOps Agent Space (Built-In Webhook)"]
     JIRA["Atlassian Jira Cloud"] -->|"Option 1: Jira Automation (Bearer API Key)"| DA
-    JIRA -->|"Option 2: System Webhook (/investigate + ?token)"| WH["WebhookReceiver Lambda (Optional: Option 2)"]
-    WH -->|"create-backlog-task"| DA
+    JIRA -->|"Option 2: System Webhook (/investigate + ?token)"| WH["WebhookReceiver Lambda Bridge (Option 2)"]
+    WH -->|"Ops Agent Schema + HMAC-SHA256 or Bearer"| DA
     WH -->|"Immediate Ack Comment"| JIRA
     WH <--> DDB["Amazon DynamoDB (State Table)"]
     WH <--> SM["AWS Secrets Manager"]

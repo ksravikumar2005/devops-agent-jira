@@ -17,7 +17,11 @@ Handles:
 import os
 import json
 import logging
-from typing import Dict, Any, Optional
+import base64
+import hashlib
+import urllib.request
+import urllib.error
+from typing import Dict, Any, Optional, Tuple
 from datetime import datetime, timezone
 import hmac
 import boto3
@@ -41,11 +45,26 @@ AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
 _DEV_OPS_CLIENT = None
 _JIRA_CLIENT: Optional[JiraClient] = None
 _DDB_TABLE = None
+_SECRET_DATA: Optional[Dict[str, Any]] = None
 _WEBHOOK_SECRET_TOKEN: Optional[str] = None
 
 
+def get_secret_data() -> Dict[str, Any]:
+    """Retrieve and cache JSON secret payload from AWS Secrets Manager."""
+    global _SECRET_DATA
+    if _SECRET_DATA is not None:
+        return _SECRET_DATA
+    try:
+        resp = secrets_client.get_secret_value(SecretId=JIRA_SECRET_NAME)
+        _SECRET_DATA = json.loads(resp.get("SecretString", "{}"))
+        return _SECRET_DATA
+    except Exception as e:
+        logger.warning(f"Could not load secret '{JIRA_SECRET_NAME}': {e}")
+        return {}
+
+
 def get_expected_webhook_token() -> Optional[str]:
-    """Retrieve expected webhook secret token from environment or AWS Secrets Manager."""
+    """Retrieve expected inbound Jira webhook secret token from environment or AWS Secrets Manager."""
     global _WEBHOOK_SECRET_TOKEN
     if _WEBHOOK_SECRET_TOKEN is not None:
         return _WEBHOOK_SECRET_TOKEN
@@ -55,16 +74,173 @@ def get_expected_webhook_token() -> Optional[str]:
         _WEBHOOK_SECRET_TOKEN = env_token
         return _WEBHOOK_SECRET_TOKEN
 
-    try:
-        resp = secrets_client.get_secret_value(SecretId=JIRA_SECRET_NAME)
-        data = json.loads(resp.get("SecretString", "{}"))
-        sec = data.get("webhook_secret_token") or data.get("webhookSecret") or data.get("secret_token")
-        if sec:
-            _WEBHOOK_SECRET_TOKEN = str(sec).strip()
-            return _WEBHOOK_SECRET_TOKEN
-    except Exception as e:
-        logger.warning(f"Could not load webhook secret token from secret '{JIRA_SECRET_NAME}': {e}")
+    data = get_secret_data()
+    sec = data.get("webhook_secret_token") or data.get("webhookSecret") or data.get("secret_token")
+    if sec:
+        _WEBHOOK_SECRET_TOKEN = str(sec).strip()
+        return _WEBHOOK_SECRET_TOKEN
     return None
+
+
+def get_devops_webhook_config() -> Optional[Dict[str, str]]:
+    """
+    Retrieve AWS DevOps Agent built-in webhook configuration (URL, auth type, secret/API key)
+    from environment variables or AWS Secrets Manager.
+    Supported auth types: 'hmac' (HMAC-SHA256 headers) or 'api_key' (Bearer Authorization header).
+    """
+    data = get_secret_data()
+    url = (
+        os.environ.get("DEVOPS_AGENT_WEBHOOK_URL")
+        or data.get("devops_agent_webhook_url")
+        or data.get("devopsAgentWebhookUrl")
+        or ""
+    ).strip()
+    secret = (
+        os.environ.get("DEVOPS_AGENT_WEBHOOK_SECRET")
+        or data.get("devops_agent_webhook_secret")
+        or data.get("devopsAgentWebhookSecret")
+        or ""
+    ).strip()
+    auth_type = (
+        os.environ.get("DEVOPS_AGENT_WEBHOOK_AUTH_TYPE")
+        or data.get("devops_agent_webhook_auth_type")
+        or data.get("devopsAgentWebhookAuthType")
+        or "hmac"
+    ).strip().lower()
+
+    if auth_type in ("api", "apikey", "api-key", "api_key", "bearer"):
+        auth_type = "api_key"
+    else:
+        auth_type = "hmac"
+
+    if url and secret:
+        return {"url": url, "auth_type": auth_type, "secret": secret}
+    return None
+
+
+def map_priority_to_devops_agent(priority_name: str) -> str:
+    """Map Jira priority to AWS DevOps Agent schema enum: CRITICAL | HIGH | MEDIUM | LOW | MINIMAL."""
+    p = (priority_name or "").strip().lower()
+    if p in ("highest", "critical", "p1", "blocker", "sev-1", "sev1"):
+        return "CRITICAL"
+    if p in ("high", "p2", "sev-2", "sev2"):
+        return "HIGH"
+    if p in ("medium", "normal", "p3", "sev-3", "sev3"):
+        return "MEDIUM"
+    if p in ("low", "p4", "minor"):
+        return "LOW"
+    if p in ("lowest", "trivial", "p5", "minimal"):
+        return "MINIMAL"
+    return "HIGH"
+
+
+def build_devops_agent_incident_payload(
+    issue_key: str,
+    action: str,
+    priority: str,
+    title: str,
+    description: str,
+    service: str,
+    original_event: Dict[str, Any],
+    timestamp: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Build payload strictly matching AWS DevOps Agent (Ops Agent) incoming webhook schema:
+    {
+      eventType: "incident",
+      incidentId: string,
+      action: "created" | "updated" | "closed" | "resolved",
+      priority: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "MINIMAL",
+      title: string,
+      description?: string,
+      timestamp?: string,
+      service?: string,
+      data?: object
+    }
+    """
+    ts = timestamp or (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")
+    return {
+        "eventType": "incident",
+        "incidentId": issue_key,
+        "action": action,
+        "priority": priority,
+        "title": title,
+        "description": description,
+        "timestamp": ts,
+        "service": service,
+        "data": original_event
+    }
+
+
+def sign_devops_agent_request(payload_json: str, timestamp: str, auth_type: str, secret: str) -> Dict[str, str]:
+    """
+    Construct authenticated HTTP headers for AWS DevOps Agent built-in webhooks.
+    - HMAC: HMAC-SHA256 over UTF-8 string "<timestamp>:<payload_json>", Base64 encoded,
+            sent via x-amzn-event-timestamp and x-amzn-event-signature headers.
+    - API Key: Authorization: Bearer <api_key>.
+    """
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json"
+    }
+    if auth_type == "hmac":
+        message = f"{timestamp}:{payload_json}".encode("utf-8")
+        digest = hmac.new(secret.encode("utf-8"), message, hashlib.sha256).digest()
+        signature = base64.b64encode(digest).decode("utf-8")
+        headers["x-amzn-event-timestamp"] = timestamp
+        headers["x-amzn-event-signature"] = signature
+    else:
+        headers["Authorization"] = f"Bearer {secret}"
+    return headers
+
+
+def send_to_devops_agent_webhook(
+    payload: Dict[str, Any],
+    webhook_cfg: Dict[str, str]
+) -> Tuple[bool, Optional[str], Dict[str, Any]]:
+    """
+    POST an Ops Agent schema incident payload to the AWS DevOps Agent Webhook URL
+    using either HMAC-SHA256 signing or Bearer API Key authentication.
+    Returns (success, task_id_if_returned, response_dict).
+    """
+    timestamp = payload.get("timestamp") or (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")
+    payload["timestamp"] = timestamp
+    payload_json = json.dumps(payload, separators=(",", ":"))
+    headers = sign_devops_agent_request(
+        payload_json=payload_json,
+        timestamp=timestamp,
+        auth_type=webhook_cfg["auth_type"],
+        secret=webhook_cfg["secret"]
+    )
+
+    req = urllib.request.Request(
+        webhook_cfg["url"],
+        data=payload_json.encode("utf-8"),
+        headers=headers,
+        method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body_text = resp.read().decode("utf-8")
+            resp_json = json.loads(body_text) if body_text else {}
+            returned_task_id = (
+                resp_json.get("taskId")
+                or resp_json.get("task_id")
+                or resp_json.get("investigationId")
+                or (resp_json.get("task") or {}).get("taskId")
+            )
+            logger.info(
+                f"Sent incident '{payload.get('incidentId')}' (action={payload.get('action')}) "
+                f"to AWS DevOps Agent Webhook (auth={webhook_cfg['auth_type']}, HTTP {resp.status})."
+            )
+            return True, returned_task_id, resp_json
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8") if e.fp else ""
+        logger.error(f"AWS DevOps Agent Webhook HTTP {e.code}: {err_body}")
+        return False, None, {"error": err_body, "status_code": e.code}
+    except Exception as e:
+        logger.error(f"Failed sending event to AWS DevOps Agent Webhook: {e}")
+        return False, None, {"error": str(e)}
 
 
 def get_devops_client():
@@ -95,8 +271,7 @@ def get_jira_client() -> Optional[JiraClient]:
         return _JIRA_CLIENT
 
     try:
-        resp = secrets_client.get_secret_value(SecretId=JIRA_SECRET_NAME)
-        data = json.loads(resp.get("SecretString", "{}"))
+        data = get_secret_data()
         base_url = data.get("jira_base_url") or data.get("baseUrl")
         user_email = data.get("jira_user_email") or data.get("email")
         api_token = data.get("jira_api_token") or data.get("apiToken")
@@ -217,6 +392,23 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         except Exception as e:
             logger.debug(f"Reverse lookup record JIRA#{issue_key} not found or update error: {e}")
 
+        # Forward resolved/closed lifecycle status to AWS DevOps Agent Webhook if configured
+        devops_webhook_cfg = get_devops_webhook_config()
+        if devops_webhook_cfg and issue_key:
+            close_action = "closed" if current_status_name in ["closed", "cancelled", "canceled", "declined"] else "resolved"
+            project_key = (fields.get("project") or {}).get("key", "jira")
+            priority_str = map_priority_to_devops_agent((fields.get("priority") or {}).get("name", ""))
+            close_payload = build_devops_agent_incident_payload(
+                issue_key=issue_key,
+                action=close_action,
+                priority=priority_str,
+                title=f"[Jira {issue_key}] {summary}"[:380],
+                description=extract_text_from_description(fields.get("description", ""))[:2000],
+                service=project_key,
+                original_event=payload
+            )
+            send_to_devops_agent_webhook(close_payload, devops_webhook_cfg)
+
         # If it was just a status update to Done, no new investigation needed
         if webhook_event == "jira:issue_updated" and not payload.get("comment"):
             return {
@@ -294,16 +486,10 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     logger.info(f"Trigger condition matched for issue {issue_key}. Launching AWS DevOps Agent investigation.")
 
     # --------------------------------------------------------------------------
-    # 4. Dispatch Backlog Task to AWS DevOps Agent
+    # 4. Dispatch to AWS DevOps Agent (Built-In Webhook with HMAC/API Key, or API fallback)
     # --------------------------------------------------------------------------
-    devops_priority = "HIGH"
-    if priority_name in ["highest", "critical", "p1", "blocker"]:
-        devops_priority = "CRITICAL"
-    elif priority_name in ["low", "lowest", "p4", "minor"]:
-        devops_priority = "LOW"
-    elif priority_name in ["medium", "p2", "p3"]:
-        devops_priority = "MEDIUM"
-
+    devops_priority = map_priority_to_devops_agent(priority_name)
+    project_key = (fields.get("project") or {}).get("key", "jira")
     raw_desc = fields.get("description", "")
     desc_text = extract_text_from_description(raw_desc)
     task_title = f"[Jira {issue_key}] {summary}"[:380]
@@ -313,63 +499,85 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         f"Details: {desc_text[:2000]}"
     )[:9500]
 
-    devops_cli = get_devops_client()
+    action_type = "created" if webhook_event == "jira:issue_created" else "updated"
     task_id = None
+    dispatched_via = "none"
 
-    if devops_cli and AGENT_SPACE_ID:
-        try:
-            client_token = f"jira-{issue_key}-{int(datetime.now(timezone.utc).timestamp())}"
-            task_resp = devops_cli.create_backlog_task(
-                agentSpaceId=AGENT_SPACE_ID,
-                taskType="INVESTIGATION",
-                title=task_title,
-                description=task_description,
-                priority=devops_priority,
-                clientToken=client_token
-            )
-            task_data = task_resp.get("task", {})
-            task_id = task_data.get("taskId")
-            logger.info(f"Created AWS DevOps Agent backlog task: {task_id} for Jira issue: {issue_key}")
-        except Exception as e:
-            logger.error(f"Failed to create backlog task in AWS DevOps Agent: {e}")
+    # Primary: Send schema-compliant incident payload to AWS DevOps Agent Built-In Webhook
+    devops_webhook_cfg = get_devops_webhook_config()
+    if devops_webhook_cfg:
+        ops_payload = build_devops_agent_incident_payload(
+            issue_key=issue_key,
+            action=action_type,
+            priority=devops_priority,
+            title=task_title,
+            description=task_description,
+            service=project_key,
+            original_event=payload
+        )
+        ok, returned_task_id, _ = send_to_devops_agent_webhook(ops_payload, devops_webhook_cfg)
+        if ok:
+            dispatched_via = f"devops_agent_webhook_{devops_webhook_cfg['auth_type']}"
+            task_id = returned_task_id
+            logger.info(f"Dispatched {issue_key} via AWS DevOps Agent Webhook ({devops_webhook_cfg['auth_type']}).")
 
-    # Fallback synthetic taskId if service API call failed
-    if not task_id:
-        task_id = f"tsk-jira-{issue_key}-{int(datetime.now(timezone.utc).timestamp())}"
+    # Fallback: Direct AWS CLI/SDK backlog task creation if no DevOps Agent Webhook URL is configured or webhook failed
+    if dispatched_via == "none":
+        devops_cli = get_devops_client()
+        if devops_cli and AGENT_SPACE_ID:
+            try:
+                client_token = f"jira-{issue_key}-{int(datetime.now(timezone.utc).timestamp())}"
+                task_resp = devops_cli.create_backlog_task(
+                    agentSpaceId=AGENT_SPACE_ID,
+                    taskType="INVESTIGATION",
+                    title=task_title,
+                    description=task_description,
+                    priority=devops_priority,
+                    clientToken=client_token
+                )
+                task_data = task_resp.get("task", {})
+                task_id = task_data.get("taskId")
+                dispatched_via = "create_backlog_task"
+                logger.info(f"Created AWS DevOps Agent backlog task: {task_id} for Jira issue: {issue_key}")
+            except Exception as e:
+                logger.error(f"Failed to create backlog task in AWS DevOps Agent: {e}")
 
     # --------------------------------------------------------------------------
     # 5. Persist State to DynamoDB
     # --------------------------------------------------------------------------
     try:
-        # Primary lookup: taskId -> Jira issue
-        table.put_item(
-            Item={
-                "taskId": task_id,
-                "jiraIssueKey": issue_key,
-                "agentSpaceId": AGENT_SPACE_ID,
-                "status": "INVESTIGATION_QUEUED",
-                "summary": summary,
-                "createdAt": now_iso,
-                "updatedAt": now_iso
-            }
-        )
-        # Reverse lookup: JIRA#issue_key -> taskId (prevents duplicate tasks on routine updates)
+        # Primary lookup: taskId -> Jira issue (when task_id is already known synchronously)
+        if task_id:
+            table.put_item(
+                Item={
+                    "taskId": task_id,
+                    "jiraIssueKey": issue_key,
+                    "agentSpaceId": AGENT_SPACE_ID,
+                    "status": "INVESTIGATION_QUEUED",
+                    "summary": summary,
+                    "dispatchedVia": dispatched_via,
+                    "createdAt": now_iso,
+                    "updatedAt": now_iso
+                }
+            )
+        # Reverse lookup: JIRA#issue_key -> active state (prevents duplicate tasks on routine edits)
         table.put_item(
             Item={
                 "taskId": f"JIRA#{issue_key}",
-                "activeTaskId": task_id,
+                "activeTaskId": task_id or "PENDING_WEBHOOK_CORRELATION",
                 "agentSpaceId": AGENT_SPACE_ID,
                 "status": "IN_PROGRESS",
+                "dispatchedVia": dispatched_via,
                 "createdAt": now_iso,
                 "updatedAt": now_iso
             }
         )
-        logger.info(f"Saved mappings to DynamoDB: {task_id} <-> {issue_key}")
+        logger.info(f"Saved mappings to DynamoDB for {issue_key} (taskId={task_id or 'async'}, via={dispatched_via})")
     except Exception as e:
         logger.error(f"Failed to save mapping to DynamoDB: {e}")
 
     # --------------------------------------------------------------------------
-    # 6. Publish Event to EventBridge
+    # 6. Publish Audit Event to EventBridge
     # --------------------------------------------------------------------------
     try:
         entry = {
@@ -377,11 +585,12 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             "DetailType": "Manual Investigation Triggered",
             "Detail": json.dumps({
                 "jira_issue_key": issue_key,
-                "task_id": task_id,
+                "task_id": task_id or "async-webhook",
                 "summary": summary,
                 "agent_space_id": AGENT_SPACE_ID,
                 "issue_type": issue_type_name,
                 "priority": devops_priority,
+                "dispatched_via": dispatched_via,
                 "triggered_by": payload.get("user", {}).get("displayName", "Jira User")
             })
         }
@@ -391,14 +600,16 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 
     # --------------------------------------------------------------------------
     # 7. Post Acknowledgment Comment on Jira Ticket
+    #    (When dispatched asynchronously via DevOps Agent Webhook without a synchronous task_id,
+    #     EventHandler posts the official Ack with the real Task ID on 'Investigation Created'.)
     # --------------------------------------------------------------------------
     jira = get_jira_client()
-    if jira:
+    if jira and task_id:
         try:
             console_url = f"https://{AWS_REGION}.console.aws.amazon.com/aidevops/home?region={AWS_REGION}#/spaces/{AGENT_SPACE_ID}/tasks/{task_id}"
             ack_doc = ADFBuilder.create_doc()
             ack_doc["content"].append(ADFBuilder.panel(
-                f"AWS DevOps Agent has received this investigation request and started autonomous diagnostic analysis.",
+                "AWS DevOps Agent has received this investigation request and started autonomous diagnostic analysis.",
                 panel_type="info"
             ))
             ack_doc["content"].append(ADFBuilder.bullet_list([
@@ -425,6 +636,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             "status": "triggered",
             "issue": issue_key,
             "taskId": task_id,
+            "dispatchedVia": dispatched_via,
             "message": "AWS DevOps Agent investigation successfully initiated from Jira."
         })
     }
