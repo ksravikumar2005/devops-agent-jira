@@ -15,32 +15,21 @@ This solution operates as a bi-directional, closed-loop incident bridge with **t
    - If the investigation came from Jira (Option 1 via `incidentId`/`[Jira KAN-X]` correlation, or Option 2 via DynamoDB pre-registration), `EventHandler` posts progress updates and the final Root Cause Analysis (RCA) directly onto that **existing** Jira ticket.
    - If the investigation came from a **non-Jira source** (CloudWatch Alarms, AWS Console, CLI, third-party monitoring), `EventHandler` automatically creates a new tracking ticket in Jira and streams all updates and RCA into it.
 
-```text
-                                  +------------------------------+
-                                  |   Non-Jira Alert Sources     |
-                                  | (CloudWatch, Console, CLI)   |
-                                  +--------------+---------------+
-                                                 |
-+----------------------+   Option 1: Jira Auto   |   (Bearer API Key)
-|                      +-------------------------+------------------------------+
-| Atlassian Jira Cloud |                         v                              v
-|                      |   Option 2: Sys Hook +------------------------+   +----------------------+
-|                      +--------------------->| WebhookReceiver Lambda |-->| AWS DevOps Agent     |
-|                      |  (/invest. + ?token) | (Optional: Option 2)   |   | Space (Built-in Hook)|
-|                      |<---------------------+------------------------+   +----------+-----------+
-|                      |                                                              |
-|                      |<---------------------------------------------+               | aws.aidevops
-|                      |  Issue Created / Correlated, Logs, Final RCA |               v
-|                      |                                      +-------+------+  +--------------+
-|                      |                                      | EventHandler |<-| Amazon       |
-|                      |                                      | Lambda       |  | EventBridge  |
-|                      |                                      +-------+------+  +--------------+
-|                      |                                              |
-|                      |                                              v
-|                      |                                      +--------------+
-|                      |                                      | DynamoDB     |
-|                      |                                      | State Table  |
-+----------------------+                                      +--------------+
+```mermaid
+flowchart LR
+    SRC["Non-Jira Alert Sources (CloudWatch, Console, CLI)"] -->|"Triggers Investigation"| DA["AWS DevOps Agent Space (Built-In Webhook)"]
+    JIRA["Atlassian Jira Cloud"] -->|"Option 1: Jira Automation (Bearer API Key)"| DA
+    JIRA -->|"Option 2: System Webhook (/investigate + ?token)"| WH["WebhookReceiver Lambda (Optional: Option 2)"]
+    WH -->|"create-backlog-task"| DA
+    WH -->|"Immediate Ack Comment"| JIRA
+    WH <--> DDB["Amazon DynamoDB (State Table)"]
+    WH <--> SM["AWS Secrets Manager"]
+
+    DA -->|"aws.aidevops Lifecycle Events"| EB["Amazon EventBridge Rule"]
+    EB --> EH["EventHandler Lambda"]
+    EH <--> DDB
+    EH <--> SM
+    EH -->|"Create or Link Ticket, Progress Notes, Final RCA"| JIRA
 ```
 
 ### Synergy with Atlassian Remote MCP Server (`https://mcp.atlassian.com/v2/mcp`)
@@ -181,25 +170,25 @@ To operate safely at scale without creating duplicate tickets or infinite event 
 
 ```mermaid
 flowchart TD
-    subgraph Outbound["1. Outbound: EventBridge -> Jira"]
-        E1[EventBridge 'Investigation Created' Arrives] --> D1{Is taskId in DynamoDB?}
-        D1 -- Yes: Already Mapped --> S1[Exit: Skip Duplicate Issue Creation]
-        D1 -- No --> N1{Originating Jira key found in incidentId / title?}
-        N1 -- Yes: Option 1 Native Webhook --> L1[Verify key in Jira, comment Ack & save taskId <-> KAN-X]
-        N1 -- No: Non-Jira Source --> C1[Create New Jira Ticket KAN-X & save taskId <-> KAN-X]
+    subgraph Outbound["1. Outbound: EventBridge to Jira"]
+        E1["EventBridge Investigation Created Arrives"] --> D1{"Is taskId in DynamoDB?"}
+        D1 -->|"Yes: Already Mapped"| S1["Exit: Skip Duplicate Issue Creation"]
+        D1 -->|"No"| N1{"Originating Jira key in incidentId or title?"}
+        N1 -->|"Yes: Option 1 Native Webhook"| L1["Verify key in Jira, post Ack, save taskId to KAN-X"]
+        N1 -->|"No: Non-Jira Source"| C1["Create New Jira Ticket KAN-X and save mapping"]
     end
 
-    subgraph Inbound["2. Inbound Option 2: Jira System Webhook -> Lambda"]
-        J1[Jira Webhook 'issue_updated' Arrives] --> D2{Is JIRA#KAN-X active in DynamoDB?}
-        D2 -- Yes & no /investigate command --> S2[Exit: Ignore Routine Field Edit]
-        D2 -- No or explicit /investigate --> C2[Launch Investigation Task & save JIRA#KAN-X]
+    subgraph Inbound["2. Inbound Option 2: Jira System Webhook to Lambda"]
+        J1["Jira Webhook issue_updated Arrives"] --> D2{"Is JIRA#KAN-X active in DynamoDB?"}
+        D2 -->|"Yes and no /investigate command"| S2["Exit: Ignore Routine Field Edit"]
+        D2 -->|"No or explicit /investigate"| C2["Launch Investigation Task and save JIRA#KAN-X"]
     end
 
     subgraph Echo["3. Echo Loop Prevention (Both Options)"]
-        J3[Ticket created in Jira] --> A1[Option 1 sends incidentId OR Option 2 writes DynamoDB mapping]
-        A1 --> B1[DevOps Agent emits 'Investigation Created' to EventBridge]
-        B1 --> D3{EventHandler checks DynamoDB & Jira key correlation}
-        D3 -- Matched to Existing Ticket --> S3[Link & Comment Only: Do NOT create duplicate ticket]
+        J3["Ticket created in Jira"] --> A1["Option 1 sends incidentId OR Option 2 writes DynamoDB mapping"]
+        A1 --> B1["DevOps Agent emits Investigation Created to EventBridge"]
+        B1 --> D3{"EventHandler checks DynamoDB and Jira key correlation"}
+        D3 -->|"Matched to Existing Ticket"| S3["Link and Comment Only: Do NOT create duplicate ticket"]
     end
 ```
 

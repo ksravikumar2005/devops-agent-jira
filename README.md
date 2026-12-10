@@ -44,10 +44,10 @@ Follow this complete step-by-step sequence to go from zero to a live, bi-directi
 
 ```mermaid
 flowchart LR
-    S1["1. Set Up Jira<br/>(Site, Token & Project)"] --> S2["2. Set Up DevOps Agent<br/>(Create Space)"]
-    S2 --> S3["3. Deploy in CloudShell<br/>(git clone & setup wizard)"]
-    S3 --> S4["4. Register Webhook<br/>(Paste secured URL in Jira)"]
-    S4 --> S5["5. Live Verification<br/>(Test Outbound & Inbound)"]
+    S1["1. Set Up Jira (Space, Token, Project)"] --> S2["2. Set Up DevOps Agent (Create Space)"]
+    S2 --> S3["3. Deploy in CloudShell (Select Options)"]
+    S3 --> S4["4. Connect Jira Trigger (Option 1 or 2)"]
+    S4 --> S5["5. Live Verification (Outbound and Inbound)"]
 ```
 
 | Step | Action | Description |
@@ -166,24 +166,31 @@ To prevent duplicate tickets, redundant comments, or infinite loops, the archite
 
 When you deploy this integration, the setup script provisions the following infrastructure in your AWS account and establishes the Jira Cloud bridge:
 
-```text
-OPTION 1 (Built-In DevOps Agent Webhook - No Public Lambda URL):
-[Atlassian Jira Cloud] --(Jira Automation + Bearer API Key)--> [AWS DevOps Agent Space]
-          ^                                                               |
-          | (Updates, Ack & Final RCA on same ticket)                     v aws.aidevops
-          +---------- [EventHandler Lambda] <--- [Amazon EventBridge Rule]
-                          |           |
-                          v           v
-              [Amazon DynamoDB]  [AWS Secrets Manager]
+```mermaid
+flowchart LR
+    subgraph Option1["Option 1: Built-In DevOps Agent Webhook (No Public Lambda URL)"]
+        direction LR
+        J1["Atlassian Jira Cloud"] -->|"Jira Automation + Bearer API Key"| DA1["AWS DevOps Agent Space"]
+        DA1 -->|"aws.aidevops events"| EB1["Amazon EventBridge Rule"]
+        EB1 --> EH1["EventHandler Lambda"]
+        EH1 <--> DDB1["Amazon DynamoDB"]
+        EH1 <--> SM1["AWS Secrets Manager"]
+        EH1 -->|"Ack, Progress, Final RCA on Same Ticket"| J1
+    end
 
-OPTION 2 (Lambda Webhook Receiver - Supports Jira System Webhooks & /investigate):
-[Atlassian Jira Cloud] --(Jira System Webhook + ?token=...)--> [WebhookReceiver Lambda URL]
-          ^                                                               | create-backlog-task
-          | (Issues, Comments & RCA)                                      v
-          +---------- [EventHandler Lambda] <--- [EventBridge] <-- [AWS DevOps Agent Space]
-                          |           |
-                          v           v
-              [Amazon DynamoDB]  [AWS Secrets Manager]
+    subgraph Option2["Option 2: Lambda Webhook Receiver (Jira System Webhooks)"]
+        direction LR
+        J2["Atlassian Jira Cloud"] -->|"System Webhook + ?token=..."| WH2["WebhookReceiver Lambda URL"]
+        WH2 -->|"create-backlog-task"| DA2["AWS DevOps Agent Space"]
+        WH2 -->|"Immediate Ack"| J2
+        DA2 -->|"aws.aidevops events"| EB2["Amazon EventBridge Rule"]
+        EB2 --> EH2["EventHandler Lambda"]
+        EH2 <--> DDB2["Amazon DynamoDB"]
+        WH2 <--> DDB2
+        EH2 <--> SM2["AWS Secrets Manager"]
+        WH2 <--> SM2
+        EH2 -->|"Issues, Comments, Final RCA"| J2
+    end
 ```
 
 ### 1. AWS CloudFormation Stack (`devops-agent-jira-integration`)
