@@ -783,19 +783,40 @@ echo -e "  Lambda Event Handler:   ${BOLD}${LAMBDA_FUNCTION_NAME}${NC} (no publi
 echo -e "  Jira Project:           ${BOLD}${JIRA_PROJECT} (${JIRA_URL})${NC}"
 echo -e "  Ops Agent Webhook:      ${BOLD}${OPS_AGENT_WEBHOOK_URL}${NC} (Auth: API Key)"
 
-echo -e "\n${CYAN}--- Next Step: Configure Jira Automation (Direct to AWS Ops Agent Webhook) ---${NC}"
-echo -e "  1. In Jira (${JIRA_URL}), open project ${BOLD}${JIRA_PROJECT}${NC} > Project settings > Automation > Create rule."
-echo -e "  2. Trigger: 'Work item created' (or 'Issue created')."
+echo -e "\n${CYAN}--- Next Step: Copy & Paste into Jira Automation ---${NC}"
+echo -e "  1. Open Jira (${JIRA_URL}) > Project ${BOLD}${JIRA_PROJECT}${NC} > Project settings > Automation > Create rule."
+echo -e "  2. Trigger: Select 'Work item created' (or 'Issue created')."
 if [ "$JIRA_SPACE_TYPE" = "jsm" ]; then
-    echo -e "  3. Condition: Work type equals '[System] Incident' or 'Incident' (and Labels does not contain 'automated-investigation')."
+    echo -e "  3. Condition 1: Work Type equals '[System] Incident' (or 'Incident')."
 else
-    echo -e "  3. Condition: Labels contains any of 'aws-ops-agent', 'incident', 'alert' (and does not contain 'automated-investigation')."
+    echo -e "  3. Condition 1: Labels contains any of 'aws-ops-agent', 'incident', 'alert'."
 fi
-echo -e "  4. Action: 'Send web request':"
+echo -e "     Condition 2: Labels does not contain 'automated-investigation' (prevents loops)."
+echo -e "  4. Action: Add 'Send web request':"
 echo -e "     - Web request URL: ${BOLD}${OPS_AGENT_WEBHOOK_URL}${NC}"
 echo -e "     - HTTP method:     POST"
-echo -e "     - Header:          Authorization = Bearer <YOUR_OPS_AGENT_API_KEY> (check 'Hidden')"
-echo -e "     - Body:            Custom data (copy the Ops Agent JSON template from README.md Step 4)"
-echo -e "  5. Turn on the rule and use Jira Automation's built-in Audit Log to verify HTTP 200 deliveries!"
+echo -e "     - Header name:     Authorization"
+echo -e "     - Header value:    Bearer <YOUR_OPS_AGENT_API_KEY>  (include 'Bearer ' with a space; check 'Hidden')"
+echo -e "     - Body:            Select 'Custom data' and paste the JSON below:"
+echo ""
+cat << 'JSONEOF'
+{
+  "eventType": "incident",
+  "incidentId": "{{issue.key}}",
+  "action": "created",
+  "priority": "HIGH",
+  "title": "[Jira {{issue.key}}] {{issue.summary.jsonEncode}}",
+  "description": "{{issue.description.jsonEncode}}",
+  "timestamp": "{{now.format("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")}}",
+  "service": "{{issue.project.key}}",
+  "data": {
+    "jiraIssueKey": "{{issue.key}}",
+    "projectKey": "{{issue.project.key}}"
+  }
+}
+JSONEOF
+echo ""
+echo -e "  5. Click 'Validate your web request configuration', enter an existing ticket key (e.g. ${JIRA_PROJECT}-1),"
+echo -e "     confirm HTTP 200 OK, then click 'Turn on rule'."
 
-echo -e "\n${BOLD}Thank you for deploying AWS Ops Agent to Jira integration!${NC}\n"
+echo -e "\n${BOLD}Thank you for deploying the AWS Ops Agent to Jira integration!${NC}\n"

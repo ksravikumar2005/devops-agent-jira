@@ -1,138 +1,103 @@
 # Step-by-Step Installation & Deployment Guide
 
-This guide details the complete walkthrough for installing, configuring, and verifying the **AWS Ops Agent to Jira Cloud Integration** using direct **Jira Automation -> AWS Ops Agent Built-In Webhook** triggers (zero public AWS Lambda URLs).
+This plain-English guide walks you through connecting **Atlassian Jira Cloud** and **AWS Ops Agent** in 5 steps. No local software installation is needed because everything runs inside your web browser using **AWS CloudShell**.
+
+> [!NOTE]
+> **Product Name Note**: AWS renamed **AWS DevOps Agent** to **AWS Ops Agent**. Repository and AWS stack names (`devops-agent-jira`) remain unchanged for backward compatibility.
 
 ---
 
-## Prerequisites Checklist
+## Before You Start: 4 Items to Collect on a Notepad
 
-Before beginning deployment, ensure you have the following:
+You will gather these 4 items in Steps 1 and 2 before running the CloudShell wizard:
 
-- [ ] **AWS CloudShell Access**: Sign in to your AWS Management Console and launch CloudShell in your target region (e.g. `us-east-1`).
-- [ ] **IAM Permissions**: Permission to create and manage:
-  - AWS CloudFormation Stacks (`cloudformation:*`)
-  - AWS Lambda Functions (`lambda:*`)
-  - Amazon DynamoDB Tables (`dynamodb:*`)
-  - AWS Secrets Manager Secrets (`secretsmanager:*`)
-  - Amazon EventBridge Rules (`events:*`)
-  - AWS IAM Roles & Policies (`iam:*`)
-- [ ] **AWS Ops Agent Space**: An active Ops Agent Space in your region.
-- [ ] **AWS Ops Agent Built-In Webhook (Mandatory)**: Created under **Agent Space > Capabilities > Webhooks** using **API Key** authentication, with both the **Webhook URL** and **API Key** ready to enter during setup.
-- [ ] **Atlassian Jira Cloud Space**:
-  - Admin or Agent access to Atlassian Jira Cloud.
-  - Either a **Jira Software (Kanban)** space (e.g. `KAN`, `ADK`) **OR** a **Jira Service Management (Incident response)** space (e.g. `INC`, `OPS`, or `ITSM`), selectable during deploy time.
-  - A standard Atlassian Cloud API Token for authentication.
+- [ ] **Jira Website URL & Login Email** (e.g. `https://mycompany.atlassian.net` and `you@company.com`)
+- [ ] **Jira API Token** (created in Step 1)
+- [ ] **Jira Project Key** (the short uppercase letters on your tickets, like `ADK`, `KAN`, or `INC`)
+- [ ] **AWS Ops Agent Built-In Webhook URL & API Key** (mandatory prerequisite, created in Step 2)
 
 ---
 
-## Step 1: Set Up Atlassian Jira Space & API Credentials
+## Step 1: Set Up Atlassian Jira Space & API Token
 
-1. **Access Jira Cloud**: Sign in to your Atlassian site (e.g., `https://aws-devops-agent.atlassian.net`).
+1. **Sign in to Jira Cloud** (e.g. `https://mycompany.atlassian.net`).
    > [!TIP]
-   > You can copy your Jira Base URL directly from your browser's address bar:
+   > Copy your Jira Base URL directly from your browser's address bar:
    >
    > <p align="center">
    >   <img src="images/jira-base-url-address-bar.png" alt="Copy Jira Base URL from Address Bar" width="650" />
    > </p>
 
-2. **Choose Your Jira Space Template** *(you will select this during Step 3 deployment)*:
-   - **Option A: Jira Software (`Kanban`)**: Fastest setup on standard Jira. Uses `Task`/`Bug`, standard comments, and triggers via the `aws-ops-agent` label or `/investigate` comment.
-   - **Option B: Jira Service Management (`Incident response`)**: Dedicated SRE/ITSM workflow. Uses `[System] Incident` / `Incident` (auto-resolved), posts AI updates and RCA as **Internal notes** (`sd.public.comment = internal`, hidden from external customers), transitions to `Investigating` / `Work in progress`, and triggers on any new Incident without requiring manual labels.
-   - Verify under **Project settings > Fields / Request types** that optional custom fields (*Affected services*, *Approvers*, *Component*, etc.) are **not** marked as strictly Required on the create screen.
+2. **Pick or Create Your Jira Space** *(you will select which one during Step 3)*:
+   - **Option A: Jira Software (`Kanban`)**: Fastest setup on standard Jira. Uses `Task`/`Bug`, standard comments, and triggers when a ticket has the `aws-ops-agent` label.
+   - **Option B: Jira Service Management (`Incident response`)**: Dedicated SRE/ITSM workflow. Uses `[System] Incident` / `Incident` (auto-detected), posts AWS updates and RCA as private **Internal notes** (hidden from external customers), and triggers automatically on any new Incident.
+   - In **Project settings > Fields**, make sure optional custom fields (*Affected services*, *Approvers*, *Component*) are **not** marked as strictly Required when creating tickets.
 
-3. **Generate an Atlassian API Token**:
-   - Log in to **[Atlassian Security > API Tokens](https://id.atlassian.com/manage-profile/security/api-tokens)**.
-   - Click **Create API token** *(choose the standard option, not "with scopes", so it inherits basic auth permissions)*.
-   - **Name**: Enter `aws_ops_agent`.
-   - **Expires on**: Select your preferred expiration date (up to 1 year).
+3. **Create a Jira API Token**:
+   - Open **[Atlassian Security > API Tokens](https://id.atlassian.com/manage-profile/security/api-tokens)**.
+   - Click **Create API token** *(choose the standard option, NOT "with scopes")*.
+   - **Name**: `aws_ops_agent`.
+   - **Expires on**: Choose an expiration date (up to 1 year).
 
    <p align="center">
      <img src="images/create-jira-api-token.png" alt="Create Atlassian API Token" width="550" />
    </p>
 
-   - Click **Create** and copy the generated token immediately.
-
-4. **Verify Connectivity (Pre-Flight Check)**:
-   ```bash
-   # Verify authentication
-   curl -s -i -u "YOUR_EMAIL:YOUR_API_TOKEN" \
-     -H "Accept: application/json" \
-     "https://mycompany.atlassian.net/rest/api/3/myself"
-
-   # List available project keys
-   curl -s -u "YOUR_EMAIL:YOUR_API_TOKEN" \
-     -H "Accept: application/json" \
-     "https://mycompany.atlassian.net/rest/api/3/project" \
-     | jq -r '.[] | "\(.key) (\(.name) - \(.projectTypeKey))"'
-   ```
+   - Click **Create** and copy the token to your notepad immediately (Jira only shows it once).
 
 ---
 
 ## Step 2: Set Up AWS Ops Agent Space & Built-In Webhook (Mandatory)
 
-1. In the AWS Management Console, navigate to **AWS Ops Agent** in your target region (e.g. `us-east-1`).
-2. Open **Agent spaces** and click **Create agent space**:
+1. In the **AWS Management Console**, select your region (e.g. `us-east-1`) and open **AWS Ops Agent**.
+2. Click **Agent spaces**, then click **Create agent space** *(skip to step 7 if you already have a space)*:
 
    <p align="center">
      <img src="images/create-agent-space.png" alt="Create Agent Space" width="700" />
    </p>
 
-3. **Step 1 - Agent Space Properties**:
-   - **Agent space name**: Enter a name (e.g., `jira-integration`).
-   - **Description**: `AWS Ops Agent to Atlassian Jira Cloud Integration`.
-   - **Enable web app**: Select *Auto-create a new Ops Agent role*.
-   - Click **Next**.
+3. **Properties**: Name your space (e.g. `jira-integration`), keep *Auto-create a new role*, and click **Next**:
 
    <p align="center">
      <img src="images/create-agent-space-1.png" alt="Agent Space Properties" width="700" />
    </p>
 
-4. **Step 2 - Agent Scope**:
-   - **Account scope**: Select *Individual accounts* (or Organization scope if managing across AWS Organizations).
-   - **Primary account role**: Select *Auto-create a new Ops Agent role*.
-   - Click **Next**.
+4. **Scope**: Select *Individual accounts*, keep *Auto-create a new role*, and click **Next**:
 
    <p align="center">
      <img src="images/create-agent-space-2.png" alt="Agent Scope" width="700" />
    </p>
 
-5. **Step 3 - Additional Configuration (Optional)**:
-   - Keep **Content safety guardrail** enabled and **AWS owned key** (or select a Customer managed KMS key).
-   - Click **Next**.
+5. **Additional Configuration**: Keep the defaults and click **Next**:
 
    <p align="center">
      <img src="images/create-agent-space-3.png" alt="Additional Configuration" width="700" />
    </p>
 
-6. **Step 4 - Review and Create**:
-   - Review your settings and click **Create agent space**.
+6. **Review and Create**: Click **Create agent space**:
 
    <p align="center">
      <img src="images/create-agent-space-4.png" alt="Review and Create Agent Space" width="700" />
    </p>
 
-7. **Locate your Agent Space Name or Space ID**:
-   You can copy the Space ID directly from the console breadcrumb:
+7. **Note your Space Name or Space ID**: Copy the Space ID from the top breadcrumb (or simply type the Space Name in Step 3):
 
    <p align="center">
      <img src="images/aws-devops-agent-space-id.png" alt="AWS Ops Agent Space ID Breadcrumb" width="650" />
    </p>
 
 8. **Create the Built-In Webhook (Mandatory Prerequisite)**:
-   Before running Step 3 in CloudShell, create the inbound webhook in your Agent Space:
    - Open your Agent Space and click the **Capabilities** tab.
-   - Scroll to **Webhooks** and click **Add webhook** (generic webhook).
-   - Select **API Key** authentication (Bearer token).
-   - Copy and save both the **Webhook URL** (e.g. `https://event-ai.us-east-1.api.aws/webhook/generic/<id>`) and the **API Key**. The CloudShell wizard requires both values.
+   - Scroll down to **Webhooks** and click **Add webhook** (generic webhook).
+   - Select **API Key** authentication *(do not choose HMAC, because Jira Automation sends Bearer API Keys directly)*.
+   - Copy both the **Webhook URL** (`https://event-ai.<region>.api.aws/webhook/generic/...`) and the **API Key** onto your notepad.
 
 ---
 
-## Step 3: Deploy via AWS CloudShell
+## Step 3: Run the Guided Setup in AWS CloudShell
 
-### 3.1: Launch CloudShell & Run Setup
-1. Open the [AWS Management Console](https://console.aws.amazon.com/) in your target region (`us-east-1`).
-2. Click the **CloudShell icon** (`>_`) in the top navigation bar.
-3. Clone the repository and execute the setup wizard:
+1. Open **[AWS CloudShell](https://console.aws.amazon.com/cloudshell/)** in the same AWS region as your Agent Space (`us-east-1`).
+2. Paste this command and press **Enter**:
    ```bash
    git clone https://github.com/ksravikumar2005/devops-agent-jira.git
    cd devops-agent-jira
@@ -143,43 +108,30 @@ Before beginning deployment, ensure you have the following:
      <img src="images/cloudshell-setup.png" alt="CloudShell Setup Wizard Launch" width="700" />
    </p>
 
-### 3.2: Follow the Interactive Prompts
-1. **Target Region**: Confirm your AWS region (`us-east-1`).
-2. **Agent Space**: Enter your Space Name (`jira-integration`) or Space ID.
-3. **AWS Ops Agent Built-In Webhook (Required)**: Paste your **Webhook URL** (`https://...`) and **API Key** from Step 2.8.
-4. **Jira Space Template**:
-   - Choose **`1`** for **Jira Software (Kanban)** *(defaults to `Task`/`Bug` and standard comments)*.
-   - Choose **`2`** for **Jira Service Management (Incident response)** *(defaults to `[System] Incident`/`Incident` and private internal responder notes)*.
-5. **Jira Base URL, User Email, API Token, Project Key, Issue Type**: Validated via live pre-flight checks.
-
-   <p align="center">
-     <img src="images/cloudshell-setup-1.png" alt="CloudShell Interactive Setup" width="700" />
-   </p>
-
-### 3.3: Automated Live Verification
-At the end of deployment, select:
-- **1** to run **Outbound Flow** (real AWS Ops Agent investigation -> EventBridge -> live Jira ticket).
-- **2** to run **Inbound Flow** (creates a live Jira ticket and sends the Ops Agent JSON directly to your AWS Ops Agent Webhook URL with Bearer API Key auth).
-
-   <p align="center">
-     <img src="images/cloudshell-setup-2.png" alt="CloudShell Verification Success" width="700" />
-   </p>
+3. Follow the prompts using your 4 notepad items:
+   - **AWS Region**: Press Enter to accept your region (`us-east-1`).
+   - **Agent Space**: Press Enter to accept your discovered space.
+   - **AWS Ops Agent Webhook URL & API Key**: Paste the URL and API Key from Step 2.8.
+   - **Jira Space Template**: Choose `1` for **Kanban** or `2` for **Incident response**.
+   - **Jira URL, Email, API Token, Project Key**: Paste your details. The wizard verifies your Jira login automatically and prints your available project keys if a key is not found.
+4. At the end, choose **1** to verify an outbound AWS investigation -> Jira ticket, and keep the printed Jira Automation JSON ready for Step 4.
 
 ---
 
 ## Step 4: Configure Jira Automation (Direct to AWS Ops Agent Webhook)
 
-1. In Jira, open your project (`ADK`, `KAN`, or `INC`) > **Project settings > Automation** *(or **Settings > System > Global automation**)* and click **Create rule**.
+1. In Jira, open your project (`ADK`, `KAN`, or `INC`) > **Project settings > Automation** and click **Create rule**.
 2. **Trigger**: Select **Work item created** *(or **Issue created**)*.
-3. **Condition** *(choose based on your Jira Space Template)*:
-   - **Kanban**: `Labels` **contains any of** `aws-ops-agent`, `incident`, `alert`.
-   - **Jira Service Management (`Incident response`)**: `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)*, with no manual label needed.
-   - **Loop guard (recommended for both)**: `Labels` **does not contain** `automated-investigation`.
+3. **Conditions**:
+   - **Condition 1**:
+     - **Kanban**: `Labels` **contains any of** `aws-ops-agent`, `incident`, `alert`.
+     - **Incident response (JSM)**: `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)*, no label needed.
+   - **Condition 2 (Loop guard)**: `Labels` **does not contain** `automated-investigation`.
 4. **Action**: Select **Send web request**:
-   - **Web request URL**: Your AWS Ops Agent Webhook URL (`https://event-ai.<region>.api.aws/webhook/generic/<id>`).
+   - **Web request URL**: Your AWS Ops Agent Webhook URL (`https://event-ai.us-east-1.api.aws/webhook/generic/...`).
    - **HTTP method**: `POST`
-   - **Header**: `Authorization` = `Bearer <YOUR_OPS_AGENT_API_KEY>` *(check **Hidden**)*.
-   - **Web request body**: `Custom data`:
+   - **Headers**: Add `Authorization` with value `Bearer <YOUR_OPS_AGENT_API_KEY>` *(include `Bearer ` with a space, and check **Hidden**)*.
+   - **Web request body**: Select **Custom data** and paste:
      ```json
      {
        "eventType": "incident",
@@ -196,53 +148,47 @@ At the end of deployment, select:
        }
      }
      ```
-5. Click **Turn on rule** and check the **Audit log** tab inside Jira Automation to inspect HTTP `200 OK` deliveries.
+   - Check **Delay execution of subsequent rule actions until we've received a response for this web request**.
+5. **Validate Before Saving**: Click **Validate your web request configuration**, type an existing ticket key (e.g. `ADK-2`), click **Validate**, and confirm **`200 OK`**.
+6. Click **Next**, name the rule, and click **Turn on rule**.
 
 ---
 
-## Step 5: Live Verification & Testing
+## Step 5: Verify Both Directions
 
-### Scenario 1: Outbound Flow (AWS Ops Agent -> Jira)
+### Test 1: Jira -> AWS Ops Agent
+1. Create a new ticket in Jira (add label `aws-ops-agent` on Kanban, or create an `Incident` on Incident response).
+2. Check **Project settings > Automation > Audit log** in Jira and confirm **Success (200 OK)**.
+3. Refresh your Jira ticket after 15-30 seconds to see the AWS Ops Agent Task ID, AWS Console link, and final Root Cause Analysis (RCA).
+
+### Test 2: AWS Ops Agent -> Jira
 ```bash
 bash scripts/create-real-investigation.sh \
   "Investigate High Latency Anomaly on Checkout API" \
-  "CloudWatch metrics indicate elevated p99 latency exceeding 4500ms on ALB target group."
+  "CloudWatch metrics indicate elevated p99 latency on ALB target group."
 ```
-
-View the active investigation inside your **AWS Ops Agent Incident Response Dashboard**:
 
 <p align="center">
   <img src="images/investigation-devops-agent-1.png" alt="AWS Ops Agent Incident Response Dashboard" width="700" />
 </p>
 
-### Scenario 2: Inbound Flow (Jira -> AWS Ops Agent)
-1. Create a new ticket in Jira (with label `aws-ops-agent` on Kanban, or as an `Incident` on JSM Incident response).
-2. Open **Project settings > Automation > Audit log** in Jira to confirm the `200 OK` delivery to AWS Ops Agent.
-3. Watch the Jira ticket: `EventHandler` links the task back to that exact ticket, posts the **Task ID** and AWS Console link, and appends the final Root Cause Analysis (RCA) when finished.
-
 ---
 
-## CloudWatch Logs Inspection
+## Troubleshooting
 
-To observe live `EventHandler` Lambda processing and API payloads:
-
-```bash
-aws logs tail "/aws/lambda/devops-agent-jira-integration-EventHandler" --region us-east-1 --follow
-```
+| Symptom | Fix |
+| :--- | :--- |
+| Jira ticket did not trigger AWS | Open **Project settings > Automation > Audit log**. Verify the rule is turned on and your ticket matches the condition (`aws-ops-agent` label or `Incident` type). |
+| Audit log shows `401` or `403` | Confirm the `Authorization` header starts with `Bearer ` (capital B + space) followed by your exact AWS Ops Agent API Key. |
+| Audit log shows `400 Bad Request` | Re-copy the exact JSON block from Step 4 with `.jsonEncode` and test using **Validate**. |
+| AWS finished investigating, no Jira comment | Run `aws logs tail "/aws/lambda/devops-agent-jira-integration-EventHandler" --region us-east-1 --since 30m` in CloudShell to inspect the exact error. |
 
 ---
 
 ## Teardown & Clean Up
 
-To delete all created AWS resources (CloudFormation stack, Secrets Manager secret, DynamoDB table):
+To remove all created AWS resources (CloudFormation stack, Secrets Manager secret, and DynamoDB table):
 
 ```bash
-# Interactive confirmation
 bash cloudshell-setup.sh --cleanup
-
-# Automated (skip confirmation prompt)
-bash cloudshell-setup.sh --cleanup --force
-
-# Or via standalone script
-bash scripts/cleanup.sh
 ```
