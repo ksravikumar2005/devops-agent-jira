@@ -6,27 +6,31 @@ This document details the architectural design, event lifecycles, and data contr
 
 ## 1. System Architecture & Bi-Directional Event Flow
 
-This solution operates as a bidirectional, closed-loop incident bridge:
+This solution operates as a bi-directional, closed-loop incident bridge with **two supported inbound trigger options**:
 
-1. **Inbound Trigger (Jira ➡️ AWS DevOps Agent)**: Trigger AWS DevOps Agent incident investigations whenever an incident ticket is submitted in Jira or commented with `/investigate`.
-2. **Outbound Creation & Updates (Non-Jira Sources ➡️ AWS DevOps Agent ➡️ Jira)**: Whenever an investigation is initiated in AWS DevOps Agent by non-Jira sources (CloudWatch Alarms, AWS Console, CLI, automated EventBridge rules, third-party APM tools), it automatically creates a corresponding tracking ticket in Jira and streams investigation progress and Root Cause Analysis (RCA) directly into it.
+1. **Inbound Trigger (Jira ➡️ AWS DevOps Agent)**:
+   - **Option 1 (Recommended — Built-In DevOps Agent Webhook + Jira Automation)**: Jira Automation ("Send web request") sends an authenticated `POST` request (`Authorization: Bearer <API_KEY>`) directly to the **AWS DevOps Agent Space Webhook**. No public AWS Lambda Function URL is provisioned.
+   - **Option 2 (Lambda Webhook Receiver + Jira System Webhook)**: Jira System Webhooks send events to a `WebhookReceiver` Lambda Function URL protected by a 32-character shared secret token (`?token=...`), supporting `/investigate` comments, labels, and priority triggers.
+2. **Outbound Creation & Updates (AWS DevOps Agent ➡️ Jira)**: Whenever an investigation runs in AWS DevOps Agent, `EventHandler` receives native `aws.aidevops` events via EventBridge.
+   - If the investigation came from Jira (Option 1 via `incidentId`/`[Jira KAN-X]` correlation, or Option 2 via DynamoDB pre-registration), `EventHandler` posts progress updates and the final Root Cause Analysis (RCA) directly onto that **existing** Jira ticket.
+   - If the investigation came from a **non-Jira source** (CloudWatch Alarms, AWS Console, CLI, third-party monitoring), `EventHandler` automatically creates a new tracking ticket in Jira and streams all updates and RCA into it.
 
 ```text
                                   ┌──────────────────────────────┐
                                   │   Non-Jira Alert Sources     │
                                   │ (CloudWatch, Console, CLI)   │
                                   └──────────────┬───────────────┘
-                                                 │ 
-                                                 ▼
-┌──────────────────────┐             ┌────────────────────────┐             ┌──────────────────────┐
-│                      │   Webhook   │                        │  REST API   │                      │
-│ Atlassian Jira Cloud │────────────►│  Webhook Receiver      │────────────►│ AWS DevOps Agent     │
-│                      │  (/invest.) │  Lambda (Inbound)      │  (Backlog)  │ Space                │
-│                      │◄────────────│                        │             │                      │
-│                      │  Ack Comm.  └────────────────────────┘             └──────────┬───────────┘
-│                      │                                                               │
-│                      │◄─────────────────────────────────────────────┐                │ aws.aidevops
-│                      │  Issue Created, Diagnostic Logs, RCA Posted  │                ▼
+                                                 │
+┌──────────────────────┐   Option 1: Jira Auto   │   (Bearer API Key)
+│                      ├─────────────────────────┼──────────────────────────────┐
+│ Atlassian Jira Cloud │                         ▼                              ▼
+│                      │   Option 2: Sys Hook ┌────────────────────────┐   ┌──────────────────────┐
+│                      ├─────────────────────►│ WebhookReceiver Lambda │──►│ AWS DevOps Agent     │
+│                      │  (/invest. + ?token) │ (Optional: Option 2)   │   │ Space (Built-in Hook)│
+│                      │◄─────────────────────┴────────────────────────┘   └──────────┬───────────┘
+│                      │                                                              │
+│                      │◄─────────────────────────────────────────────┐               │ aws.aidevops
+│                      │  Issue Created / Correlated, Logs, Final RCA │               ▼
 │                      │                                      ┌───────┴──────┐  ┌──────────────┐
 │                      │                                      │ EventHandler │◄─│ Amazon       │
 │                      │                                      │ Lambda       │  │ EventBridge  │
@@ -173,60 +177,56 @@ Billing Mode: `PAY_PER_REQUEST` (On-Demand)
 
 ## 4. Idempotency Architecture & Duplicate Ticket Prevention
 
-To operate safely at enterprise scale without creating duplicate tickets or infinite event loops, this solution enforces **four layers of strict idempotency guards**:
+To operate safely at scale without creating duplicate tickets or infinite event loops, this solution enforces **five layers of idempotency guards** across both inbound options:
 
 ```mermaid
 flowchart TD
     subgraph Outbound["1. Outbound: EventBridge ➔ Jira"]
         E1[EventBridge 'Investigation Created' Arrives] --> D1{Is taskId in DynamoDB?}
         D1 -- Yes: Already Mapped --> S1[Exit: Skip Duplicate Issue Creation]
-        D1 -- No: New Task --> C1[Create Jira Ticket KAN-X]
-        C1 --> W1[Save taskId ↔ KAN-X in DynamoDB]
+        D1 -- No --> N1{Originating Jira key found in incidentId / title?}
+        N1 -- Yes: Option 1 Native Webhook --> L1[Verify key in Jira, comment Ack & save taskId ↔ KAN-X]
+        N1 -- No: Non-Jira Source --> C1[Create New Jira Ticket KAN-X & save taskId ↔ KAN-X]
     end
 
-    subgraph Inbound["2. Inbound: Jira ➔ AWS DevOps Agent"]
+    subgraph Inbound["2. Inbound Option 2: Jira System Webhook ➔ Lambda"]
         J1[Jira Webhook 'issue_updated' Arrives] --> D2{Is JIRA#KAN-X active in DynamoDB?}
         D2 -- Yes & no /investigate command --> S2[Exit: Ignore Routine Field Edit]
-        D2 -- No or explicit /investigate --> C2[Launch Investigation Task]
-        C2 --> W2[Save JIRA#KAN-X as IN_PROGRESS in DynamoDB]
+        D2 -- No or explicit /investigate --> C2[Launch Investigation Task & save JIRA#KAN-X]
     end
 
-    subgraph Echo["3. Echo Loop Prevention (Ping-Pong Guard)"]
-        J3[Ticket created in Jira] --> A1[Webhook creates task tsk-123 & writes mapping to DynamoDB]
-        A1 --> B1[DevOps Agent natively emits 'Investigation Created' to EventBridge]
-        B1 --> D3{EventHandler checks DynamoDB for tsk-123}
-        D3 -- Found: Originated from Jira --> S3[Skip: Do NOT create duplicate Jira ticket]
+    subgraph Echo["3. Echo Loop Prevention (Both Options)"]
+        J3[Ticket created in Jira] --> A1[Option 1 sends incidentId OR Option 2 writes DynamoDB mapping]
+        A1 --> B1[DevOps Agent emits 'Investigation Created' to EventBridge]
+        B1 --> D3{EventHandler checks DynamoDB & Jira key correlation}
+        D3 -- Matched to Existing Ticket --> S3[Link & Comment Only: Do NOT create duplicate ticket]
     end
 ```
 
 ### 1. Outbound Event Deduplication (EventBridge At-Least-Once Delivery)
-Amazon EventBridge guarantees **at-least-once** delivery, meaning network retries could theoretically deliver duplicate `Investigation Created` events for the same task.
-* **Mechanism**: When `Investigation Created` arrives at `event_handler.py`, the Lambda queries DynamoDB for `taskId`.
-* **Guard**: If a mapping record already exists for that `taskId`, Lambda logs `Idempotency Guard: Task already mapped to Jira issue. Skipping duplicate creation.` and immediately exits without calling Jira API.
+Amazon EventBridge guarantees **at-least-once** delivery, meaning network retries can deliver duplicate `Investigation Created` events for the same task.
+* **Mechanism**: When `Investigation Created` arrives at `event_handler.py`, Lambda queries DynamoDB for `taskId`.
+* **Guard**: If a mapping record already exists for that `taskId`, Lambda logs the match and immediately exits without calling Jira.
 
 ### 2. Duplicate RCA Comment Prevention
 When an investigation finishes, EventBridge delivers `Investigation Completed`.
 * **Mechanism**: Lambda checks if the DynamoDB state is already `COMPLETED`.
-* **Guard**: If `status == "COMPLETED"`, Lambda skips comment creation, preventing duplicate RCA comments from being posted if EventBridge retries delivery.
+* **Guard**: If `status == "COMPLETED"`, Lambda skips comment creation, preventing duplicate RCA comments on retries.
 
-### 3. Inbound Jira Update Deduplication (Routine Edits vs. New Alerts)
-In Jira, engineers frequently edit tickets (re-assigning teammates, changing priority, dragging cards across Kanban columns, or writing standard comments). Each action sends a `jira:issue_updated` webhook event.
+### 3. Native Webhook Correlation Guard (Option 1)
+When Jira Automation sends an incident directly to **AWS DevOps Agent's Built-In Webhook**, there is no intermediate Lambda to write DynamoDB state ahead of time.
+* **Mechanism**: Jira Automation populates `incidentId: "{{issue.key}}"` and `title: "[Jira {{issue.key}}] ..."`. When `EventHandler` receives `Investigation Created`, it inspects the event payload (and calls `get_backlog_task` if needed), verifies the Jira key exists via `GET /rest/api/3/issue/{key}`, posts an acknowledgment comment on that ticket, and saves `taskId ↔ issue_key` in DynamoDB.
+* **Guard**: All subsequent progress updates and the final RCA are posted directly onto the originating Jira ticket—zero duplicates are created.
+
+### 4. Inbound Jira Update Deduplication (Option 2)
+In Jira, engineers frequently edit tickets (re-assigning teammates, changing priority, moving cards across columns, or writing standard comments). Each action sends a `jira:issue_updated` webhook event.
 * **Mechanism**: DynamoDB stores a reverse state record: `taskId = "JIRA#" + issue_key`.
 * **Guard**: When `jira:issue_updated` arrives at `webhook_receiver.py`, it inspects `JIRA#{issue_key}`. If an active investigation (`IN_PROGRESS` or `INVESTIGATION_QUEUED`) is already running for this ticket, it suppresses duplicate task creation (`HTTP 200 {"status": "already_active"}`).
-* **Override**: Only an explicit slash command (`/investigate`) overrides this to re-run an investigation on demand.
+* **Override**: Only an explicit slash command (`/investigate`) overrides this to start a new investigation on demand.
 
-### 4. The "Ping-Pong" Echo Loop Guard (Bidirectional Loop Prevention)
-Without state tracking, a bidirectional integration could enter an infinite loop:
-> Jira creates a ticket ➔ Webhook triggers DevOps Agent ➔ DevOps Agent emits EventBridge event ➔ EventHandler creates *another* Jira ticket ➔ That triggers another webhook...
-
-**How the loop is broken**:
-1. When a Jira ticket triggers an investigation, `webhook_receiver.py` writes `taskId ➔ issue_key` into DynamoDB **before** the agent starts.
-2. When AWS DevOps Agent begins and publishes its native `Investigation Created` event to EventBridge, `event_handler.py` picks it up and checks DynamoDB.
-3. It finds that `taskId` is **already mapped** to the Jira ticket that initiated it.
-4. It skips ticket creation entirely, breaking the loop!
-
-### 5. AWS API Client-Token Idempotency
-When `webhook_receiver.py` dispatches `create_backlog_task` to the AWS DevOps Agent API, it provides a deterministic client token (`clientToken=f"jira-{issue_key}-{timestamp}"`). This ensures that even if AWS API calls are retried over unstable networks, AWS DevOps Agent will never spawn duplicate backlog tasks.
+### 5. Echo Loop Prevention & AWS API Client-Token Idempotency
+* **Echo Loop Guard**: Both Option 1 (originating Jira key correlation) and Option 2 (pre-registered DynamoDB mapping) break the loop so a Jira-triggered investigation never opens a second Jira ticket.
+* **Client-Token Idempotency**: When `webhook_receiver.py` calls `create_backlog_task`, it passes a deterministic `clientToken` so network retries never spawn duplicate backlog tasks.
 
 ---
 

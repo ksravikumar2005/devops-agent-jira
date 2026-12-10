@@ -25,6 +25,17 @@ Parameters:
     AllowedValues: ['DEBUG', 'INFO', 'WARNING', 'ERROR']
     Description: Logging verbosity for the integration Lambda functions.
 
+  DeployWebhookReceiver:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >
+      Inbound trigger mode: set to 'false' for Option 1 (AWS DevOps Agent built-in webhook via Jira Automation, no public Lambda URL),
+      or 'true' for Option 2 (Lambda Webhook Receiver + Jira System Webhook with shared secret token).
+
+Conditions:
+  ShouldDeployWebhookReceiver: !Equals [!Ref DeployWebhookReceiver, 'true']
+
 Resources:
   # ----------------------------------------------------------------------
   # DynamoDB State Tracking Table
@@ -171,10 +182,13 @@ Resources:
       SourceArn: !GetAtt DevOpsAgentEventRule.Arn
 
   # ----------------------------------------------------------------------
-  # Optional: Jira Webhook Inbound Receiver (Function URL)
+  # Optional (Option 2): Jira Webhook Inbound Receiver (Function URL)
+  # Deployed only when DeployWebhookReceiver = 'true'.
+  # Omitted for Option 1 (AWS DevOps Agent Built-In Webhook + Jira Automation).
   # ----------------------------------------------------------------------
   JiraWebhookFunction:
     Type: AWS::Lambda::Function
+    Condition: ShouldDeployWebhookReceiver
     Properties:
       FunctionName: !Sub '${AWS::StackName}-WebhookReceiver'
       Description: Inbound webhook receiver from Jira Cloud to trigger autonomous investigations.
@@ -200,12 +214,14 @@ Resources:
 
   JiraWebhookLogGroup:
     Type: AWS::Logs::LogGroup
+    Condition: ShouldDeployWebhookReceiver
     Properties:
       LogGroupName: !Sub '/aws/lambda/${JiraWebhookFunction}'
       RetentionInDays: 30
 
   JiraWebhookFunctionUrl:
     Type: AWS::Lambda::Url
+    Condition: ShouldDeployWebhookReceiver
     Properties:
       AuthType: NONE
       TargetFunctionArn: !GetAtt JiraWebhookFunction.Arn
@@ -216,6 +232,7 @@ Resources:
 
   JiraWebhookFunctionUrlPermission:
     Type: AWS::Lambda::Permission
+    Condition: ShouldDeployWebhookReceiver
     Properties:
       FunctionName: !GetAtt JiraWebhookFunction.Arn
       FunctionUrlAuthType: NONE
@@ -224,6 +241,7 @@ Resources:
 
   JiraWebhookFunctionInvokePermission:
     Type: AWS::Lambda::Permission
+    Condition: ShouldDeployWebhookReceiver
     Properties:
       FunctionName: !GetAtt JiraWebhookFunction.Arn
       Action: lambda:InvokeFunction
@@ -231,6 +249,12 @@ Resources:
       InvokedViaFunctionUrl: true
 
 Outputs:
+  InboundIntegrationMode:
+    Description: Selected inbound trigger architecture (devops-agent-native-webhook vs lambda-webhook-receiver).
+    Value: !If [ShouldDeployWebhookReceiver, 'lambda-webhook-receiver', 'devops-agent-native-webhook']
+    Export:
+      Name: !Sub '${AWS::StackName}-InboundMode'
+
   DynamoDBTableName:
     Description: DynamoDB table storing task_id to Jira issue key mappings.
     Value: !Ref DevOpsAgentJiraStateTable
@@ -250,7 +274,8 @@ Outputs:
       Name: !Sub '${AWS::StackName}-RuleArn'
 
   JiraWebhookUrl:
-    Description: Inbound Jira Webhook Function URL for incident trigger callbacks.
+    Condition: ShouldDeployWebhookReceiver
+    Description: Inbound Jira Webhook Function URL for incident trigger callbacks (Option 2).
     Value: !GetAtt JiraWebhookFunctionUrl.FunctionUrl
     Export:
       Name: !Sub '${AWS::StackName}-WebhookUrl'

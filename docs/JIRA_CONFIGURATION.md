@@ -68,22 +68,76 @@ When the AWS Lambda function creates a ticket via the REST API, it sends:
 
 ---
 
-## 5. Inbound Webhook Setup (Bi-Directional Incident Management)
+## 5. Inbound Trigger Setup (Choose Option 1 or Option 2)
 
-To allow engineers to trigger autonomous AWS DevOps Agent investigations directly from Jira:
+To let engineers trigger AWS DevOps Agent investigations directly from Jira, configure **either** of the two supported inbound options:
 
-### Step 5.1: Retrieve the Secured Webhook URL
-The webhook URL is protected with a **cryptographic shared secret token** stored in AWS Secrets Manager (`devops-agent/jira-credentials`). Any incoming webhook request lacking this valid token is immediately dropped with **HTTP 403 Forbidden**.
+---
+
+### Option 1: AWS DevOps Agent Built-In Webhook + Jira Automation *(Recommended)*
+
+This option requires **no public AWS Lambda URL**, uses native AWS DevOps Agent **Bearer API Key** authentication, and provides a built-in **Audit Log** inside Jira so you can inspect every delivery.
+
+#### Step 5.1A: Create the Built-In Webhook in AWS DevOps Agent
+1. In the AWS Management Console, open **AWS DevOps Agent** > **Agent spaces** > your Agent Space.
+2. Open the **Capabilities** tab and scroll to **Webhooks**.
+3. Click **Add webhook** (generic webhook).
+4. Select **API Key (Bearer Token)** authentication and copy both the **Webhook URL** and **API Key**.
+
+#### Step 5.2A: Create a Jira Automation Rule ("Send web request")
+1. In Jira, open your project (`KAN`) and go to **Project settings > Automation** *(or **Settings ⚙️ > System > Global automation**)*.
+2. Click **Create rule**.
+3. **Trigger**: Choose **Work item created** *(or **Issue created**)*.
+4. **Condition (Recommended)**: Add an **IF** condition:
+   - **Work item fields condition**: `Labels` **contains any of** `aws-devops-agent`, `incident`, `alert` — **OR** `Issue Type` **equals** `Incident`.
+5. **Action**: Add **Send web request**:
+   - **Web request URL**: Paste your **AWS DevOps Agent Space Webhook URL**.
+   - **HTTP method**: `POST`
+   - **Web request body**: `Custom data`
+   - **Headers**: Add `Authorization` with value `Bearer <YOUR_DEVOPS_AGENT_API_KEY>` (check **Hidden** to mask it in logs).
+   - **Custom data (JSON body)**:
+     ```json
+     {
+       "eventType": "incident",
+       "incidentId": "{{issue.key}}",
+       "action": "created",
+       "priority": "HIGH",
+       "title": "[Jira {{issue.key}}] {{issue.summary.jsonEncode}}",
+       "description": "{{issue.description.jsonEncode}}",
+       "timestamp": "{{now.jiraDateTime}}",
+       "service": "{{issue.project.key}}",
+       "data": {
+         "jiraIssueKey": "{{issue.key}}",
+         "projectKey": "{{issue.project.key}}"
+       }
+     }
+     ```
+6. Click **Turn on rule**.
+7. Use the rule's **Audit log** tab inside Jira Automation to verify every outgoing HTTP `200 OK` call.
+
+> [!TIP]
+> You can also add a second Jira Automation rule with the **Issue commented** trigger (checking if `{{comment.body}}` contains `/investigate`) using the exact same **Send web request** action!
+
+---
+
+### Option 2: Lambda Webhook Receiver + Jira System Webhook
+
+Use this option if you deployed the stack with `DeployWebhookReceiver=true` (`INBOUND_MODE=lambda`) and prefer Jira System Webhooks with built-in `/investigate` comment handling.
+
+#### Step 5.1B: Retrieve the Secured Webhook URL
+The Lambda Function URL is protected with a **cryptographic shared secret token** stored in AWS Secrets Manager (`devops-agent/jira-credentials`). Any incoming webhook request lacking this valid token is immediately rejected with **HTTP 403 Forbidden**.
 
 Retrieve the full secured URL from Secrets Manager and CloudFormation:
 ```bash
 WEBHOOK_URL=$(aws cloudformation describe-stacks \
   --stack-name devops-agent-jira-integration \
+  --region us-east-1 \
   --query "Stacks[0].Outputs[?OutputKey=='JiraWebhookUrl'].OutputValue" \
   --output text)
 
 WEBHOOK_TOKEN=$(aws secretsmanager get-secret-value \
   --secret-id "devops-agent/jira-credentials" \
+  --region us-east-1 \
   --query "SecretString" --output text | jq -r '.webhook_secret_token')
 
 echo "Secured Webhook URL: ${WEBHOOK_URL}?token=${WEBHOOK_TOKEN}"
@@ -91,7 +145,7 @@ echo "Secured Webhook URL: ${WEBHOOK_URL}?token=${WEBHOOK_TOKEN}"
 
 *(Example: `https://3ra5eo6jjd5orsf4xvtwy6onbe0dvkyr.lambda-url.us-east-1.on.aws/?token=a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6`)*
 
-### Step 5.2: Register the Webhook in Jira
+#### Step 5.2B: Register the Webhook in Jira
 1. In Jira, click the **Settings icon** (gear ⚙️ in the top right header).
 2. Click **System**.
 3. In the left sidebar, scroll down to **Advanced** and click **Webhooks**.
@@ -114,7 +168,7 @@ echo "Secured Webhook URL: ${WEBHOOK_URL}?token=${WEBHOOK_TOKEN}"
      <img src="images/jira-webhook-3.png" alt="Jira Webhook Events Checklist" width="700" />
    </p>
 
-   - *(Optional JQL Filter)*: Restrict events to your project:
+   - *(Optional JQL Filter)*: Restrict events to your project (or leave blank to send all projects):
      ```jql
      project = "KAN"
      ```

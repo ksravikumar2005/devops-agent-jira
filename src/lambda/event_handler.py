@@ -5,6 +5,7 @@ State is maintained in Amazon DynamoDB to map task_id <-> Jira issue keys.
 """
 
 import os
+import re
 import json
 import logging
 from datetime import datetime, timezone
@@ -100,7 +101,7 @@ def get_mapped_issue_key(task_id: str) -> Optional[str]:
 
 
 def save_mapping(task_id: str, issue_key: str, agent_space_id: str, execution_id: str, status: str, summary: str):
-    """Save taskId <-> Jira issueKey relationship to DynamoDB with conditional write safety."""
+    """Save taskId <-> Jira issueKey relationship (and reverse JIRA# lookup) to DynamoDB."""
     table = get_state_table()
     now_iso = datetime.now(timezone.utc).isoformat()
     try:
@@ -116,9 +117,101 @@ def save_mapping(task_id: str, issue_key: str, agent_space_id: str, execution_id
                 "updatedAt": now_iso
             }
         )
-        logger.info(f"Saved mapping: {task_id} -> {issue_key}")
+        table.put_item(
+            Item={
+                "taskId": f"JIRA#{issue_key}",
+                "activeTaskId": task_id,
+                "agentSpaceId": agent_space_id,
+                "status": "IN_PROGRESS" if status in ["INVESTIGATION_CREATED", "IN_PROGRESS"] else status,
+                "createdAt": now_iso,
+                "updatedAt": now_iso
+            }
+        )
+        logger.info(f"Saved mapping: {task_id} <-> {issue_key}")
     except Exception as e:
         logger.error(f"Failed to save mapping to DynamoDB: {e}")
+
+
+# Strict Jira issue key pattern (e.g. KAN-8, OPS-142, PROD_INFRA-12)
+JIRA_KEY_EXACT_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,15}-\d+$")
+JIRA_KEY_EMBEDDED_RE = re.compile(r"(?:\[Jira\s+|\[|Jira\s+(?:issue|ticket)\s+)([A-Z][A-Z0-9_]{1,15}-\d+)(?:\]|\b)", re.IGNORECASE)
+
+
+def _find_jira_key_in_dict(obj: Any) -> Optional[str]:
+    """Search known webhook/task fields for an existing Jira issue key."""
+    if not isinstance(obj, dict):
+        return None
+
+    # 1. Check explicit ID fields first (e.g. incidentId sent by Jira Automation to DevOps Agent webhook)
+    for field in ("jiraIssueKey", "jira_issue_key", "incidentId", "incident_id", "referenceId", "externalId"):
+        val = obj.get(field)
+        if isinstance(val, str) and JIRA_KEY_EXACT_RE.match(val.strip()):
+            return val.strip()
+
+    # 2. Check nested dicts commonly carrying webhook data
+    for nested_key in ("data", "object", "metadata", "supportMetadata", "reference"):
+        nested = obj.get(nested_key)
+        if isinstance(nested, dict):
+            found = _find_jira_key_in_dict(nested)
+            if found:
+                return found
+
+    # 3. Check title / symptom / description for tagged Jira keys (e.g. "[Jira KAN-8]" or "[KAN-8]")
+    for text_field in ("title", "symptom", "summary", "description"):
+        val = obj.get(text_field)
+        if isinstance(val, str):
+            match = JIRA_KEY_EMBEDDED_RE.search(val)
+            if match:
+                candidate = match.group(1).upper()
+                if JIRA_KEY_EXACT_RE.match(candidate):
+                    return candidate
+
+    return None
+
+
+def discover_originating_jira_key(
+    event: Dict[str, Any],
+    agent_space_id: str,
+    task_id: str,
+    region: str,
+    jira: JiraClient
+) -> Optional[str]:
+    """
+    Detect if an investigation was triggered from an existing Jira ticket
+    (such as via AWS DevOps Agent's built-in webhook + Jira Automation).
+    Verifies the discovered ticket key exists in Jira before returning it.
+    """
+    detail = event.get("detail", {})
+    candidate = _find_jira_key_in_dict(detail)
+
+    # If the EventBridge event only contains lightweight IDs, inspect the backlog task via AWS API
+    if not candidate and agent_space_id and task_id and agent_space_id != "UNKNOWN_SPACE" and task_id != "UNKNOWN_TASK":
+        client = None
+        for c_name in ("devops-agent", "aidevops"):
+            try:
+                client = boto3.client(c_name, region_name=region)
+                break
+            except Exception:
+                continue
+        if client:
+            try:
+                task_resp = client.get_backlog_task(agentSpaceId=agent_space_id, taskId=task_id)
+                task = task_resp.get("task", {})
+                candidate = _find_jira_key_in_dict(task)
+            except Exception as e:
+                logger.debug(f"Could not inspect backlog task {task_id} for Jira correlation: {e}")
+
+    if not candidate:
+        return None
+
+    # Confirm the Jira ticket actually exists before linking to it
+    issue = jira.get_issue(candidate)
+    if issue and issue.get("key"):
+        logger.info(f"Correlated investigation task '{task_id}' to existing Jira issue '{issue['key']}'.")
+        return issue["key"]
+
+    logger.info(f"Candidate Jira key '{candidate}' not found in Jira. Proceeding with standard issue creation.")
+    return None
 
 
 def update_mapping_status(task_id: str, status: str):
@@ -172,8 +265,43 @@ def handle_investigation_created(event: Dict[str, Any], jira: JiraClient):
         or f"Autonomous Operational Investigation for Space {agent_space_id}"
     )
 
-    summary = f"[AWS DevOps Agent] {symptom}"
     console_link = build_console_url(agent_space_id, task_id, region)
+
+    # Native Webhook Correlation Guard:
+    # If Jira Automation triggered AWS DevOps Agent's built-in webhook directly,
+    # link this task to the originating Jira ticket instead of creating a duplicate ticket.
+    originating_key = discover_originating_jira_key(event, agent_space_id, task_id, region, jira)
+    if originating_key:
+        ack_doc = ADFBuilder.create_doc()
+        ack_doc["content"].append(ADFBuilder.panel(
+            "AWS DevOps Agent has started an automated investigation for this ticket.",
+            panel_type="info"
+        ))
+        ack_doc["content"].append(ADFBuilder.bullet_list([
+            f"AWS Account ID: {account_id}",
+            f"AWS Region: {region}",
+            f"DevOps Agent Space: {agent_space_id}",
+            f"Investigation Task ID: {task_id}",
+            f"Execution ID: {execution_id}"
+        ]))
+        ack_doc["content"].append(ADFBuilder.link_paragraph(
+            "View real-time investigation progress in the AWS Console:",
+            "Open AWS DevOps Agent Space",
+            console_link
+        ))
+        jira.add_comment(originating_key, ack_doc)
+        save_mapping(
+            task_id=task_id,
+            issue_key=originating_key,
+            agent_space_id=agent_space_id,
+            execution_id=execution_id,
+            status="INVESTIGATION_CREATED",
+            summary=f"[Jira {originating_key}] {symptom}"
+        )
+        logger.info(f"Linked native webhook investigation '{task_id}' to existing Jira ticket '{originating_key}'.")
+        return
+
+    summary = f"[AWS DevOps Agent] {symptom}"
 
     # Build Jira ADF Description
     doc = ADFBuilder.create_doc()
@@ -229,13 +357,27 @@ def handle_investigation_in_progress(event: Dict[str, Any], jira: JiraClient):
     detail = event.get("detail", {})
     metadata = detail.get("metadata", {})
     data = detail.get("data", {})
+    region = event.get("region", AWS_REGION)
     task_id = metadata.get("task_id") or metadata.get("taskId")
+    agent_space_id = metadata.get("agent_space_id") or metadata.get("agentSpaceId") or ""
+    execution_id = metadata.get("execution_id") or metadata.get("executionId") or ""
 
     if not task_id:
         logger.warning("No taskId found in In Progress event")
         return
 
     issue_key = get_mapped_issue_key(task_id)
+    if not issue_key:
+        issue_key = discover_originating_jira_key(event, agent_space_id, task_id, region, jira)
+        if issue_key:
+            save_mapping(
+                task_id=task_id,
+                issue_key=issue_key,
+                agent_space_id=agent_space_id,
+                execution_id=execution_id,
+                status="IN_PROGRESS",
+                summary=f"[Jira {issue_key}] Investigation"
+            )
     if not issue_key:
         logger.warning(f"No existing Jira issue mapped for taskId {task_id}. Skipping update.")
         return
@@ -389,13 +531,29 @@ def handle_investigation_completed(event: Dict[str, Any], jira: JiraClient):
         return
 
     task_item = get_task_item(task_id)
-    if not task_item:
-        logger.warning(f"No DynamoDB record found for completed task {task_id}.")
-        return
+    issue_key = task_item.get("jiraIssueKey") if task_item else None
 
-    issue_key = task_item.get("jiraIssueKey")
+    if not issue_key:
+        # Fallback correlation if Investigation Created arrived out-of-order or via native webhook
+        issue_key = discover_originating_jira_key(event, agent_space_id, task_id, region, jira)
+        if issue_key:
+            save_mapping(
+                task_id=task_id,
+                issue_key=issue_key,
+                agent_space_id=agent_space_id,
+                execution_id=execution_id,
+                status="IN_PROGRESS",
+                summary=f"[Jira {issue_key}] Investigation"
+            )
+            task_item = get_task_item(task_id)
+
     if not issue_key:
         logger.warning(f"No Jira issue mapped for completed task {task_id}.")
+        return
+
+    # Idempotency Guard: Avoid posting duplicate RCA comments on EventBridge retries
+    if task_item and task_item.get("status") == "COMPLETED":
+        logger.info(f"Idempotency Guard: Task '{task_id}' is already COMPLETED on '{issue_key}'. Skipping duplicate RCA comment.")
         return
 
     # Extract findings from event payload
@@ -486,15 +644,26 @@ def handle_investigation_failed(event: Dict[str, Any], jira: JiraClient):
         return
 
     task_item = get_task_item(task_id)
-    if not task_item:
-        return
+    issue_key = task_item.get("jiraIssueKey") if task_item else None
 
-    issue_key = task_item.get("jiraIssueKey")
+    if not issue_key:
+        issue_key = discover_originating_jira_key(event, agent_space_id, task_id, region, jira)
+        if issue_key:
+            save_mapping(
+                task_id=task_id,
+                issue_key=issue_key,
+                agent_space_id=agent_space_id,
+                execution_id="",
+                status="IN_PROGRESS",
+                summary=f"[Jira {issue_key}] Investigation"
+            )
+            task_item = get_task_item(task_id)
+
     if not issue_key:
         return
 
     # Idempotency Guard: Avoid duplicate failure notifications if event is re-delivered
-    if task_item.get("status") == "FAILED":
+    if task_item and task_item.get("status") == "FAILED":
         logger.info(f"Idempotency Guard: Task '{task_id}' has already been processed as FAILED on '{issue_key}'. Skipping duplicate comment.")
         return
 

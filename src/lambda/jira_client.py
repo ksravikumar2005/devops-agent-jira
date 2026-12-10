@@ -80,6 +80,19 @@ class JiraClient:
         key = project_key or self.default_project_key
         return self._request("GET", f"/rest/api/3/project/{key}")
 
+    def get_issue(self, issue_key: str) -> Optional[Dict[str, Any]]:
+        """Fetch an existing Jira issue by key to verify it exists. Returns None if not found."""
+        try:
+            return self._request("GET", f"/rest/api/3/issue/{issue_key}?fields=summary,status,labels")
+        except JiraClientError as e:
+            if e.status_code == 404:
+                return None
+            logger.warning(f"Could not fetch Jira issue '{issue_key}': {e}")
+            return None
+        except Exception as e:
+            logger.warning(f"Unexpected error fetching Jira issue '{issue_key}': {e}")
+            return None
+
     def get_valid_issue_types(self, project_key: str) -> List[str]:
         """Fetch list of valid standard (non-subtask) issue types for a project."""
         try:

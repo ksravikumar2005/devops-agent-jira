@@ -144,11 +144,14 @@ Before beginning deployment, ensure you have the following:
 ### 3.2: Follow the Interactive Prompts
 1. **Target Region**: Confirm your AWS region (`us-east-1`).
 2. **Agent Space**: Enter your Space Name (`jira-integration`) or Space ID.
-3. **Jira Base URL**: Enter your Atlassian Cloud domain (e.g., `https://aws-devops-agent.atlassian.net`).
-4. **Jira User Email**: Enter your Atlassian login email (`admin@mycompany.com`).
-5. **Jira API Token**: Paste your generated Atlassian API token.
-6. **Jira Project Key**: Enter your target project key (`KAN`).
-7. **Jira Issue Type**: The script detects available types (`Epic`, `Task`, `Story`, `Feature`, `Bug`) and automatically selects `Task` for team-managed projects.
+3. **Inbound Trigger Option**:
+   - Choose **`1`** for **Option 1: AWS DevOps Agent Built-In Webhook + Jira Automation** *(Recommended — no public Lambda URL created)*.
+   - Choose **`2`** for **Option 2: Lambda Webhook Receiver + Jira System Webhook** *(supports `/investigate` comments and Jira System Webhooks)*.
+4. **Jira Base URL**: Enter your Atlassian Cloud domain (e.g., `https://aws-devops-agent.atlassian.net`).
+5. **Jira User Email**: Enter your Atlassian login email (`admin@mycompany.com`).
+6. **Jira API Token**: Paste your generated Atlassian API token.
+7. **Jira Project Key**: Enter your target project key (`KAN`).
+8. **Jira Issue Type**: The script detects available types (`Epic`, `Task`, `Story`, `Feature`, `Bug`) and automatically selects `Task` for team-managed projects (or `Incident` if enabled).
 
    <p align="center">
      <img src="images/cloudshell-setup-1.png" alt="CloudShell Interactive Setup & Verification" width="700" />
@@ -164,19 +167,61 @@ At the end of deployment, the wizard presents verification options:
 
 ---
 
-## Step 4: Register Secured Webhook in Jira Cloud
+## Step 4: Connect Jira to Trigger AWS DevOps Agent
 
-To allow Jira to securely notify AWS DevOps Agent, register the secured webhook:
+Follow the instructions below for the inbound option you selected in Step 3.
 
-### 4.1: Retrieve the Secured Webhook URL
+---
+
+### Option 1: AWS DevOps Agent Built-In Webhook + Jira Automation *(Recommended)*
+
+1. **Create the Webhook in AWS DevOps Agent**:
+   - In the AWS Management Console, open **AWS DevOps Agent** > **Agent spaces** > your Agent Space.
+   - Click the **Capabilities** tab, scroll to **Webhooks**, and click **Add webhook**.
+   - Select **API Key (Bearer Token)** authentication and copy the **Webhook URL** and **API Key**.
+
+2. **Create a Jira Automation Rule**:
+   - In Jira, open your project (`KAN`) > **Project settings > Automation** *(or **Settings ⚙️ > System > Global automation**)* and click **Create rule**.
+   - **Trigger**: Select **Work item created** *(or **Issue created**)*.
+   - **Condition**: Add an **IF** condition: `Labels` contains any of `aws-devops-agent`, `incident`, `alert` (or `Issue Type` equals `Incident`).
+   - **Action**: Select **Send web request**:
+     - **Web request URL**: Your AWS DevOps Agent Space Webhook URL.
+     - **HTTP method**: `POST`
+     - **Header**: `Authorization` = `Bearer <YOUR_DEVOPS_AGENT_API_KEY>` *(check **Hidden**)*.
+     - **Web request body**: `Custom data`:
+       ```json
+       {
+         "eventType": "incident",
+         "incidentId": "{{issue.key}}",
+         "action": "created",
+         "priority": "HIGH",
+         "title": "[Jira {{issue.key}}] {{issue.summary.jsonEncode}}",
+         "description": "{{issue.description.jsonEncode}}",
+         "timestamp": "{{now.jiraDateTime}}",
+         "service": "{{issue.project.key}}",
+         "data": {
+           "jiraIssueKey": "{{issue.key}}",
+           "projectKey": "{{issue.project.key}}"
+         }
+       }
+       ```
+   - Click **Turn on rule** and check the **Audit log** tab inside Jira Automation to inspect deliveries!
+
+---
+
+### Option 2: Lambda Webhook Receiver + Jira System Webhook
+
+#### 4.1: Retrieve the Secured Webhook URL
 ```bash
 WEBHOOK_URL=$(aws cloudformation describe-stacks \
   --stack-name devops-agent-jira-integration \
+  --region us-east-1 \
   --query "Stacks[0].Outputs[?OutputKey=='JiraWebhookUrl'].OutputValue" \
   --output text)
 
 WEBHOOK_TOKEN=$(aws secretsmanager get-secret-value \
   --secret-id "devops-agent/jira-credentials" \
+  --region us-east-1 \
   --query "SecretString" --output text | jq -r '.webhook_secret_token')
 
 echo -e "\nSecured Webhook URL:\n${WEBHOOK_URL}?token=${WEBHOOK_TOKEN}\n"
@@ -188,7 +233,7 @@ echo -e "\nSecured Webhook URL:\n${WEBHOOK_URL}?token=${WEBHOOK_TOKEN}\n"
   <img src="images/cloudformation-jira-webhook-1.png" alt="CloudFormation Outputs Tab JiraWebhookUrl" width="700" />
 </p>
 
-### 4.2: Register the Webhook in Jira
+#### 4.2: Register the Webhook in Jira
 1. In Jira, click the **Settings icon** (gear ⚙️ in the top right header).
 2. Click **System**.
 3. In the left sidebar, scroll down to **Advanced** and click **Webhooks**.
@@ -211,7 +256,7 @@ echo -e "\nSecured Webhook URL:\n${WEBHOOK_URL}?token=${WEBHOOK_TOKEN}\n"
      <img src="images/jira-webhook-3.png" alt="Jira Webhook Events Checklist" width="700" />
    </p>
 
-   - *(Optional JQL Filter)*: Restrict events to your project:
+   - *(Optional JQL Filter)*: Restrict events to your project (or leave blank to send all projects):
      ```jql
      project = "KAN"
      ```
@@ -244,16 +289,14 @@ You can view the active investigation directly inside your **AWS DevOps Agent In
 
 ### Scenario 2: Inbound Flow (Jira ➡️ AWS DevOps Agent)
 Test triggering DevOps Agent from Jira:
-1. Open any existing ticket (e.g. `KAN-4`) or create a new ticket in project `KAN`.
-2. In the comment box, type:
-   ```text
-   /investigate
-   ```
-   *(or attach the label `aws-devops-agent` to the ticket)*.
-3. **Observed in Jira**:
-   - The webhook receiver authenticates the shared secret token.
-   - AWS DevOps Agent starts an investigation in AWS and immediately replies on the ticket with the **Task ID** and AWS Console deep link.
-   - When the investigation concludes, the agent posts the full Root Cause Analysis (RCA) and remediation steps back to that same Jira ticket!
+* **Option 1 (DevOps Agent Built-In Webhook + Jira Automation)**:
+  1. Create a new ticket in project `KAN` with label `aws-devops-agent` (or issue type `Incident`).
+  2. Open **Project settings > Automation > Audit log** in Jira to confirm the `200 OK` delivery to AWS DevOps Agent.
+  3. Watch the Jira ticket: `EventHandler` links the task back to that exact ticket, posts the **Task ID** and AWS Console link, and appends the final Root Cause Analysis (RCA) when finished.
+* **Option 2 (Lambda Webhook Receiver + Jira System Webhook)**:
+  1. Open any existing ticket (e.g. `KAN-4`) or create a new ticket in project `KAN`.
+  2. Post a comment `/investigate` *(or attach the label `aws-devops-agent` to the ticket)*.
+  3. The webhook receiver authenticates the shared secret token, starts an investigation in AWS, replies immediately with the **Task ID** and AWS Console link, and `EventHandler` posts the final Root Cause Analysis (RCA) back to that same Jira ticket.
 
 ---
 
