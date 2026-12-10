@@ -1,12 +1,12 @@
 # Jira Cloud Configuration & Incident Management Guide
 
-This guide details all configuration steps required inside **Atlassian Jira Cloud** to enable seamless, bi-directional incident management with **AWS DevOps Agent**.
+This guide details all configuration steps required inside **Atlassian Jira Cloud** to connect directly to **AWS DevOps Agent's Built-In Webhook** via **Jira Automation** and receive automated Root Cause Analysis (RCA) updates back from AWS.
 
 ---
 
 ## 1. Atlassian API Token Creation
 
-The integration authenticates using HTTP Basic Authentication with your Atlassian account email and an API token.
+The outbound `EventHandler` Lambda authenticates to Jira using HTTP Basic Authentication with your Atlassian account email and a standard API token.
 
 1. Navigate to: **[Atlassian Security > API Tokens](https://id.atlassian.com/manage-profile/security/api-tokens)**.
 2. Click **Create API token** *(choose the standard option, not "with scopes")*.
@@ -23,17 +23,17 @@ The integration authenticates using HTTP Basic Authentication with your Atlassia
 
 ## 2. Jira Project Permissions
 
-Ensure the Atlassian user account associated with the API token has sufficient permissions in your target project (e.g. `KAN`, `OPS`, or `INC`):
+Ensure the Atlassian user account associated with the API token has sufficient permissions in your target project (e.g. `ADK`, `KAN`, `INC`, or `OPS`):
 
 1. In Jira, navigate to your project.
-2. Click **Project settings** (in the left navigation sidebar).
+2. Click **Project settings** in the left navigation sidebar.
 3. Select **Access** (in Team-managed projects) or **Permissions** (in Company-managed projects).
-4. Verify your user has at least **Member** or **Administrator** role with the following permissions:
+4. Verify your user has at least **Member**, **Service Desk Team**, or **Administrator** permissions:
    - **Browse Projects**: View the project and verify existence.
-   - **Create Issues**: Open automated incident and investigation tickets.
+   - **Create Issues**: Open automated incident and investigation tickets for non-Jira alerts.
    - **Add Comments**: Post step-by-step telemetry updates and Root Cause Analysis (RCA) findings.
    - **Edit Issues**: Update issue labels (e.g. `rca-completed`, `aws-us-east-1`).
-   - **Transition Issues**: Move tickets from *To Do* to *In Progress* / *Done*.
+   - **Transition Issues**: Move tickets from *To Do* / *Open* to *Investigating* / *Work in progress* / *In Progress*.
 
 ---
 
@@ -46,22 +46,21 @@ During deployment (`setup-jira-integration.sh` or `--jira-space kanban|jsm`), pi
 - **Work types**: Uses **`Task`** or **`Bug`** (automatically detected).
 - **Comments**: Standard Jira comments visible to project members.
 - **Workflow**: Moves tickets from `To Do` -> `In Progress` when analysis runs.
-- **Triggering AWS**: Add the label `aws-devops-agent` (or `incident` / `alert`) or post a `/investigate` comment.
-- *(Optional)* To add a custom `Incident` type to a Kanban project: go to **Project settings > Issue types > + Add issue type**, name it `Incident`, and click **Create**.
+- **Triggering AWS**: Jira Automation triggers when a ticket carries the label `aws-devops-agent` (or `incident` / `alert`), or when someone posts `/investigate` in a comment.
 
 ### B. Jira Service Management: `Incident response` (`--jira-space jsm`)
 - **Best for**: Dedicated SRE and ITSM incident workflows.
 - **Work types**: Built-in **`[System] Incident`** (or **`Incident`**) and **`[System] Problem`**, automatically resolved when you press Enter for `Incident` during setup.
 - **Private Internal Notes**: All AWS DevOps Agent updates and Root Cause Analysis (RCA) panels are posted with `sd.public.comment` (`internal: true`), keeping AWS account IDs, ARNs, and logs private to your SRE/on-call responders and hidden from external customers.
 - **Workflow**: Automatically transitions incidents to **`Investigating`** or **`Work in progress`**, while leaving final **`Resolved`** / **`Closed`** approval to human responders.
-- **Triggering AWS**: Creating any `[System] Incident` or `Incident` automatically qualifies, with no manual labels required.
+- **Triggering AWS**: Jira Automation triggers on any new `[System] Incident` or `Incident`, with no manual labels required.
 
 ---
 
 ## 4. Issue Creation Screen Fields (Avoid Blocking Required Fields)
 
-When the AWS Lambda function creates a ticket via REST API v3, it sends:
-- **Project**: Target Project Key (e.g. `KAN` for Kanban, `INC` for Incident response)
+When `EventHandler` Lambda creates a ticket for non-Jira AWS alerts via REST API v3, it sends:
+- **Project**: Target Project Key (e.g. `ADK`, `KAN`, or `INC`)
 - **Summary**: Investigation title with symptom
 - **Description**: Rich Atlassian Document Format (ADF) context block
 - **Issue Type**: `Task`/`Bug` (Kanban) or `[System] Incident`/`Incident` (JSM Incident response)
@@ -74,39 +73,24 @@ When the AWS Lambda function creates a ticket via REST API v3, it sends:
 
 ---
 
-## 5. Inbound Trigger Setup (Choose Option 1 or Option 2)
+## 5. Direct Inbound Trigger Setup (Jira Automation -> AWS DevOps Agent Webhook)
 
 > [!IMPORTANT]
-> **Mandatory Prerequisite**: Before configuring Jira or running the CloudShell deployment script, you must create a Built-In Webhook in **AWS DevOps Agent > Agent Space > Capabilities > Webhooks** and have its **Webhook URL** and **HMAC Secret or API Key** ready.
+> **Mandatory Prerequisite**: Before configuring Jira Automation or running the CloudShell deployment script, create a Built-In Webhook in **AWS DevOps Agent > Agent Space > Capabilities > Webhooks** using **API Key** authentication, and save both the **Webhook URL** and **API Key**.
 
-To let engineers trigger AWS DevOps Agent investigations directly from Jira, configure **either** of the two supported inbound options:
-
----
-
-### Option 1: AWS DevOps Agent Built-In Webhook + Jira Automation *(Recommended)*
-
-This option requires **no public AWS Lambda URL**, uses native AWS DevOps Agent **Bearer API Key** authentication, and provides a built-in **Audit Log** inside Jira so you can inspect every delivery.
-
-#### Step 5.1A: Create the Built-In Webhook in AWS DevOps Agent
-1. In the AWS Management Console, open **AWS DevOps Agent** > **Agent spaces** > your Agent Space.
-2. Open the **Capabilities** tab and scroll to **Webhooks**.
-3. Click **Add webhook** (generic webhook).
-4. Select **API Key (Bearer Token)** authentication and copy both the **Webhook URL** and **API Key**.
-
-#### Step 5.2A: Create a Jira Automation Rule ("Send web request")
-1. In Jira, open your project (`KAN` or `INC`) and go to **Project settings > Automation** *(or **Settings > System > Global automation**)*.
+### Step 5.1: Create the Rule on Ticket Creation
+1. In Jira, open your project (`ADK`, `KAN`, or `INC`) and go to **Project settings > Automation** *(or **Settings > System > Global automation**)*.
 2. Click **Create rule**.
 3. **Trigger**: Choose **Work item created** *(or **Issue created**)*.
 4. **Condition** *(choose based on your Jira Space Template)*:
    - **Kanban**: `Labels` **contains any of** `aws-devops-agent`, `incident`, `alert`.
    - **Jira Service Management (`Incident response`)**: `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)*, with no manual label needed.
-   - *(Optional for both)* Add `Labels` **does not contain** `automated-investigation` so tickets created by AWS DevOps Agent do not re-trigger the rule.
+   - **Loop guard (both templates)**: Add `Labels` **does not contain** `automated-investigation` so tickets opened by AWS DevOps Agent for CloudWatch/Console alerts do not re-trigger the automation rule.
 5. **Action**: Add **Send web request**:
-   - **Web request URL**: Paste your **AWS DevOps Agent Space Webhook URL**.
+   - **Web request URL**: Paste your **AWS DevOps Agent Space Webhook URL** (`https://event-ai.<region>.api.aws/webhook/generic/<id>`).
    - **HTTP method**: `POST`
-   - **Web request body**: `Custom data`
-   - **Headers**: Add `Authorization` with value `Bearer <YOUR_DEVOPS_AGENT_API_KEY>` (check **Hidden** to mask it in logs).
-   - **Custom data (JSON body)**:
+   - **Headers**: Add `Authorization` with value `Bearer <YOUR_DEVOPS_AGENT_API_KEY>` *(check **Hidden** to mask the token in logs)*.
+   - **Web request body**: Select `Custom data` and paste the exact Ops Agent incident JSON schema:
      ```json
      {
        "eventType": "incident",
@@ -124,108 +108,46 @@ This option requires **no public AWS Lambda URL**, uses native AWS DevOps Agent 
      }
      ```
 6. Click **Turn on rule**.
-7. Use the rule's **Audit log** tab inside Jira Automation to verify every outgoing HTTP `200 OK` call.
+7. Open the rule's **Audit log** tab inside Jira Automation after creating a test ticket to verify `HTTP 200 OK` delivery directly to AWS DevOps Agent.
 
-> [!TIP]
-> You can also add a second Jira Automation rule with the **Issue commented** trigger (checking if `{{comment.body}}` contains `/investigate`) using the exact same **Send web request** action!
+### Step 5.2: Optional Second Rule for `/investigate` Comments
+To allow engineers to trigger an AWS DevOps Agent investigation on any existing ticket by commenting `/investigate`:
+1. Click **Create rule** in **Project settings > Automation**.
+2. **Trigger**: **Issue commented**.
+3. **Condition**: **Smart values condition**:
+   - First value: `{{comment.body}}`
+   - Condition: `contains`
+   - Second value: `/investigate`
+4. **Action**: Use the exact same **Send web request** configuration from Step 5.1, setting `"action": "updated"` in the JSON body.
+5. Click **Turn on rule**.
 
----
-
-### Option 2: Lambda Webhook Bridge -> AWS DevOps Agent Webhook (HMAC-SHA256 or API Key)
-
-Use this option if your AWS DevOps Agent Webhook uses **HMAC-SHA256** authentication (`x-amzn-event-timestamp` + `x-amzn-event-signature`), since Jira Cloud cannot compute dynamic HMAC-SHA256 signatures natively, or if you prefer Jira System Webhooks with `/investigate` comment handling.
-
-The `WebhookReceiver` Lambda receives raw Jira System Webhook payloads, maps them into the exact AWS DevOps Agent incident JSON schema (`eventType`, `incidentId`, `action`, `priority`, `title`, `description`, `timestamp`, `service`, `data`), signs each request with your stored HMAC secret (or Bearer API Key), and forwards it to your AWS DevOps Agent Webhook URL.
-
-#### Step 5.1B: Retrieve the Secured Webhook URL
-The Lambda Function URL is protected with a **cryptographic shared secret token** stored in AWS Secrets Manager (`devops-agent/jira-credentials`). Any incoming webhook request lacking this valid token is immediately rejected with **HTTP 403 Forbidden**.
-
-Retrieve the full secured URL from Secrets Manager and CloudFormation:
-```bash
-WEBHOOK_URL=$(aws cloudformation describe-stacks \
-  --stack-name devops-agent-jira-integration \
-  --region us-east-1 \
-  --query "Stacks[0].Outputs[?OutputKey=='JiraWebhookUrl'].OutputValue" \
-  --output text)
-
-WEBHOOK_TOKEN=$(aws secretsmanager get-secret-value \
-  --secret-id "devops-agent/jira-credentials" \
-  --region us-east-1 \
-  --query "SecretString" --output text | jq -r '.webhook_secret_token')
-
-echo "Secured Webhook URL: ${WEBHOOK_URL}?token=${WEBHOOK_TOKEN}"
-```
-
-*(Example: `https://3ra5eo6jjd5orsf4xvtwy6onbe0dvkyr.lambda-url.us-east-1.on.aws/?token=a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6`)*
-
-#### Step 5.2B: Register the Webhook in Jira
-1. In Jira, click the **Settings icon** (gear icon in the top right header).
-2. Click **System**.
-3. In the left sidebar, scroll down to **Advanced** and click **Webhooks**.
-4. Click **+ Create a Webhook** (top right).
-5. Configure the webhook settings:
-   - **Name**: `AWS DevOps Agent Integration`
-   - **Status**: `Enabled`
-   - **URL**: Paste your **Secured Webhook URL** (including the `?token=...` parameter).
-   - **Secret**: Leave blank (*"Leave blank for no secret"*, as the cryptographic token in the URL authenticates the payload).
-
-   <p align="center">
-     <img src="images/jira-webhook-2.png" alt="Jira Webhook Configuration" width="700" />
-   </p>
-
-   - **Issue related events**:
-     - Check **Issue**: `created`, `updated`
-     - Check **Comment**: `created` (and `updated`)
-
-   <p align="center">
-     <img src="images/jira-webhook-3.png" alt="Jira Webhook Events Checklist" width="700" />
-   </p>
-
-   - *(Optional JQL Filter)*: Restrict events to your project (or leave blank to send all projects):
-     ```jql
-     project = "KAN"
-     ```
-6. Scroll to the bottom of the page and click **Create**.
+### Step 5.3: Optional Third Rule to Notify AWS When Tickets Close
+To notify AWS DevOps Agent when an engineer resolves or closes a ticket:
+1. Click **Create rule** in **Project settings > Automation**.
+2. **Trigger**: **Work item transitioned** (to `Done`, `Resolved`, or `Closed`).
+3. **Condition**: `Labels` **contains** `aws-devops-agent`.
+4. **Action**: Use the same **Send web request** configuration from Step 5.1, setting `"action": "resolved"` in the JSON body.
+5. Click **Turn on rule**.
 
 ---
 
 ## 6. How Engineers Use the Bi-Directional Integration
 
-This solution supports two core operational workflows:
-
 ### 1. Inbound: Trigger AWS DevOps Agent from Jira
-* **Trigger on Incident Submission**: Whenever an incident or alert ticket is submitted in Jira (with issue type `Incident`/`Alert`, priority `Highest`/`Critical`, or label `aws-devops-agent`), the solution automatically prompts AWS DevOps Agent to initiate an autonomous diagnostic investigation on your AWS environment.
-* **Trigger via Slash Command**: On any existing Jira ticket, comment:
-  ```text
-  /investigate
-  ```
-* **Instant Acknowledgment**: The webhook receiver immediately responds to the Jira ticket with an informational comment confirming the assigned AWS DevOps Agent Task ID and console tracking link.
+* **Direct Delivery**: Creating a matching ticket (or commenting `/investigate`) fires Jira Automation directly to your AWS DevOps Agent Built-In Webhook with Bearer API Key authentication.
+* **Automatic Correlation**: When AWS DevOps Agent starts the investigation and emits `Investigation Created` to EventBridge, `EventHandler` matches `incidentId` (`{{issue.key}}`) back to the original Jira ticket, posts the **Task ID** and AWS Console link, and streams progress and final RCA comments onto that exact same ticket.
 
 ### 2. Outbound: Automatically Create & Update Tickets from Non-Jira Sources
-* **Automated Creation from Non-Jira Triggers**: Whenever a new investigation begins in AWS DevOps Agent triggered by **non-Jira sources** (such as Amazon CloudWatch alarms, AWS Console, AWS CLI, automated EventBridge rules, or third-party monitoring), the integration automatically creates a new Jira ticket in your project.
-* **Live Investigation Updates**: As the agent analyzes the infrastructure, it posts step-by-step diagnostic progress notes.
-* **Root Cause Analysis (RCA)**: When the investigation concludes, the integration appends the full RCA findings, affected resource ARNs, and recommended remediation actions, and attaches the `rca-completed` label.
-
-### 3. What Happens When Someone Updates a Jira Ticket (`jira:issue_updated`)
-When engineers interact with or modify an existing Jira ticket, the webhook receiver processes the update according to the action taken:
-
-| Jira Update Action | System Behavior |
-| :--- | :--- |
-| **Comment with `/investigate`** | **Explicit Trigger**: Dispatches a fresh autonomous AWS DevOps Agent investigation task for the ticket. |
-| **Add Label `aws-devops-agent`** | **Initial Launch**: If the ticket was not previously mapped to an active investigation, launches an investigation task and links the ticket. |
-| **Ticket Resolved / Closed** | **Lifecycle Sync**: When the status transitions to *Done*, *Resolved*, or *Closed*, the integration updates the tracking state in DynamoDB to `RESOLVED`. |
-| **Routine Edits (Assignee, Description, Move Columns)** | **Idempotency Guard**: If the ticket already has an active investigation in progress, routine edits are safely acknowledged (`HTTP 200 already_active`) without spawning duplicate investigations. |
-| **Engineer Adds Comments / Details** | **In-Investigation AI Context**: If the **Atlassian Remote MCP Server** is enabled in your DevOps Agent Space, AWS DevOps Agent actively reads newly added comments, rollback notes, and attachments via MCP tools during its live reasoning loop. |
+* **Automated Creation**: Whenever a new investigation begins in AWS DevOps Agent from a non-Jira source (CloudWatch alarms, AWS Console, CLI, EventBridge rules, or third-party monitoring), `EventHandler` creates a new Jira ticket with label `automated-investigation`.
+* **Live Updates & RCA**: As analysis progresses, `EventHandler` posts progress notes and then appends the full RCA findings, affected resource ARNs, and recommended remediations with the `rca-completed` label.
 
 ---
 
 ## 7. Useful Jira Filters, Queues & Dashboards (JQL)
 
-Create saved filters, queues, and dashboard gadgets for your space:
-
-### For Jira Software (Kanban, e.g. project `KAN`):
+### For Jira Software (Kanban, e.g. project `ADK` or `KAN`):
 ```jql
-project = "KAN" AND labels = "aws-devops-agent" AND statusCategory != Done ORDER BY created DESC
+project = "ADK" AND labels = "aws-devops-agent" AND statusCategory != Done ORDER BY created DESC
 ```
 
 ### For Jira Service Management (Incident response, e.g. project `INC`):

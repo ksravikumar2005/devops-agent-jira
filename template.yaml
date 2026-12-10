@@ -2,12 +2,13 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >
   AWS DevOps Agent to Jira Cloud EventBridge Integration Stack.
   Captures aws.aidevops investigation lifecycle events and synchronizes them to Jira Cloud issues.
+  Inbound Jira triggers use Jira Automation directly against AWS DevOps Agent's built-in webhook (no public Lambda URL).
 
 Parameters:
   SecretName:
     Type: String
     Default: 'devops-agent/jira-credentials'
-    Description: Name of the AWS Secrets Manager secret storing Jira credentials (base URL, email, token, project key).
+    Description: Name of the AWS Secrets Manager secret storing Jira and DevOps Agent webhook credentials.
 
   DynamoDBTableName:
     Type: String
@@ -17,24 +18,13 @@ Parameters:
   AgentSpaceId:
     Type: String
     Default: 'default'
-    Description: AWS DevOps Agent Space ID for context and webhook triggers.
+    Description: AWS DevOps Agent Space ID for context and console links.
 
   LogLevel:
     Type: String
     Default: 'INFO'
     AllowedValues: ['DEBUG', 'INFO', 'WARNING', 'ERROR']
-    Description: Logging verbosity for the integration Lambda functions.
-
-  DeployWebhookReceiver:
-    Type: String
-    Default: 'true'
-    AllowedValues: ['true', 'false']
-    Description: >
-      Inbound trigger mode: set to 'false' for Option 1 (AWS DevOps Agent built-in webhook via Jira Automation, no public Lambda URL),
-      or 'true' for Option 2 (Lambda Webhook Receiver + Jira System Webhook with shared secret token).
-
-Conditions:
-  ShouldDeployWebhookReceiver: !Equals [!Ref DeployWebhookReceiver, 'true']
+    Description: Logging verbosity for the EventHandler Lambda function.
 
 Resources:
   # ----------------------------------------------------------------------
@@ -62,7 +52,7 @@ Resources:
           Value: CloudFormation
 
   # ----------------------------------------------------------------------
-  # IAM Execution Role for Integration Lambda
+  # IAM Execution Role for Integration Lambda (Least Privilege)
   # ----------------------------------------------------------------------
   LambdaExecutionRole:
     Type: AWS::IAM::Role
@@ -108,17 +98,9 @@ Resources:
                   - aidevops:*
                   - devops-agent:*
                 Resource: '*'
-        - PolicyName: EventBridgePublishAccess
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Effect: Allow
-                Action:
-                  - events:PutEvents
-                Resource: '*'
 
   # ----------------------------------------------------------------------
-  # Lambda Function: EventBridge to Jira Outbound Integration
+  # Lambda Function: EventBridge to Jira Outbound & Correlation Handler
   # ----------------------------------------------------------------------
   DevOpsAgentJiraFunction:
     Type: AWS::Lambda::Function
@@ -134,7 +116,7 @@ Resources:
         S3Bucket: !Ref AWS::NoValue
         S3Key: !Ref AWS::NoValue
         ZipFile: |
-          # Placeholder code - will be updated during interactive deployment package upload
+          # Placeholder code - updated during deployment package upload
           def lambda_handler(event, context):
               import event_handler
               return event_handler.lambda_handler(event, context)
@@ -181,80 +163,7 @@ Resources:
       Principal: events.amazonaws.com
       SourceArn: !GetAtt DevOpsAgentEventRule.Arn
 
-  # ----------------------------------------------------------------------
-  # Optional (Option 2): Jira Webhook Inbound Receiver (Function URL)
-  # Deployed only when DeployWebhookReceiver = 'true'.
-  # Omitted for Option 1 (AWS DevOps Agent Built-In Webhook + Jira Automation).
-  # ----------------------------------------------------------------------
-  JiraWebhookFunction:
-    Type: AWS::Lambda::Function
-    Condition: ShouldDeployWebhookReceiver
-    Properties:
-      FunctionName: !Sub '${AWS::StackName}-WebhookReceiver'
-      Description: Inbound webhook receiver from Jira Cloud to trigger autonomous investigations.
-      Runtime: python3.12
-      Handler: webhook_receiver.lambda_handler
-      MemorySize: 256
-      Timeout: 30
-      Role: !GetAtt LambdaExecutionRole.Arn
-      Code:
-        ZipFile: |
-          def lambda_handler(event, context):
-              import webhook_receiver
-              return webhook_receiver.lambda_handler(event, context)
-      Environment:
-        Variables:
-          AGENT_SPACE_ID: !Ref AgentSpaceId
-          DYNAMODB_TABLE_NAME: !Ref DynamoDBTableName
-          JIRA_SECRET_NAME: !Ref SecretName
-          LOG_LEVEL: !Ref LogLevel
-      Tags:
-        - Key: App
-          Value: DevOpsAgentJiraIntegration
-
-  JiraWebhookLogGroup:
-    Type: AWS::Logs::LogGroup
-    Condition: ShouldDeployWebhookReceiver
-    Properties:
-      LogGroupName: !Sub '/aws/lambda/${JiraWebhookFunction}'
-      RetentionInDays: 30
-
-  JiraWebhookFunctionUrl:
-    Type: AWS::Lambda::Url
-    Condition: ShouldDeployWebhookReceiver
-    Properties:
-      AuthType: NONE
-      TargetFunctionArn: !GetAtt JiraWebhookFunction.Arn
-      Cors:
-        AllowMethods: ['POST', 'GET']
-        AllowOrigins: ['*']
-        AllowHeaders: ['*']
-
-  JiraWebhookFunctionUrlPermission:
-    Type: AWS::Lambda::Permission
-    Condition: ShouldDeployWebhookReceiver
-    Properties:
-      FunctionName: !GetAtt JiraWebhookFunction.Arn
-      FunctionUrlAuthType: NONE
-      Action: lambda:InvokeFunctionUrl
-      Principal: '*'
-
-  JiraWebhookFunctionInvokePermission:
-    Type: AWS::Lambda::Permission
-    Condition: ShouldDeployWebhookReceiver
-    Properties:
-      FunctionName: !GetAtt JiraWebhookFunction.Arn
-      Action: lambda:InvokeFunction
-      Principal: '*'
-      InvokedViaFunctionUrl: true
-
 Outputs:
-  InboundIntegrationMode:
-    Description: Selected inbound trigger architecture (devops-agent-native-webhook vs lambda-webhook-receiver).
-    Value: !If [ShouldDeployWebhookReceiver, 'lambda-webhook-receiver', 'devops-agent-native-webhook']
-    Export:
-      Name: !Sub '${AWS::StackName}-InboundMode'
-
   DynamoDBTableName:
     Description: DynamoDB table storing task_id to Jira issue key mappings.
     Value: !Ref DevOpsAgentJiraStateTable
@@ -272,10 +181,3 @@ Outputs:
     Value: !GetAtt DevOpsAgentEventRule.Arn
     Export:
       Name: !Sub '${AWS::StackName}-RuleArn'
-
-  JiraWebhookUrl:
-    Condition: ShouldDeployWebhookReceiver
-    Description: Inbound Jira Webhook Function URL for incident trigger callbacks (Option 2).
-    Value: !GetAtt JiraWebhookFunctionUrl.FunctionUrl
-    Export:
-      Name: !Sub '${AWS::StackName}-WebhookUrl'
