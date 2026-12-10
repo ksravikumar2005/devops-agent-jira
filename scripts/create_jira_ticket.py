@@ -32,16 +32,16 @@ def get_credentials():
             base_url = base_url or data.get("jira_base_url") or data.get("baseUrl")
             email = email or data.get("jira_user_email") or data.get("email")
             token = token or data.get("jira_api_token") or data.get("apiToken")
-            project = project or data.get("jira_project_key", "INC")
-            issue_type = issue_type or data.get("jira_issue_type", "[System] Incident")
+            project = project or data.get("jira_project_key", "KAN")
+            issue_type = issue_type or data.get("jira_issue_type", "Task")
         except Exception:
             pass
 
-    # Defaults (Jira Service Management - Incident response)
+    # Defaults (works with both Kanban and Jira Service Management Incident response)
     base_url = (base_url or "https://aws-devops-agent.atlassian.net").rstrip("/")
     email = email or "ksravikumar2005@gmail.com"
-    project = project or "INC"
-    issue_type = issue_type or "[System] Incident"
+    project = project or "KAN"
+    issue_type = issue_type or "Task"
 
     return base_url, email, token, project, issue_type
 

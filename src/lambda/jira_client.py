@@ -27,12 +27,22 @@ class JiraClientError(Exception):
 class JiraClient:
     """Client for interacting with Atlassian Jira Cloud REST API v3."""
 
-    def __init__(self, base_url: str, user_email: str, api_token: str, default_project_key: str = "OPS", default_issue_type: str = "Incident"):
+    def __init__(
+        self,
+        base_url: str,
+        user_email: str,
+        api_token: str,
+        default_project_key: str = "KAN",
+        default_issue_type: str = "Task",
+        space_type: str = "kanban"
+    ):
         self.base_url = base_url.rstrip("/")
         self.user_email = user_email.strip()
         self.api_token = api_token.strip()
         self.default_project_key = default_project_key
         self.default_issue_type = default_issue_type
+        self.space_type = (space_type or "kanban").strip().lower()
+        self.is_jsm = self.space_type in ("jsm", "incident", "incident-management", "incident-response")
 
         # Base64 encode basic authentication
         credentials = f"{self.user_email}:{self.api_token}"
@@ -142,8 +152,13 @@ class JiraClient:
                 logger.info(f"Resolved issue type '{requested_type}' -> '{vt}' in project '{project_key}'.")
                 return vt
 
-        # 5. Fallback priority: [System] Incident -> Incident -> Task -> Bug -> first available
-        for fallback_name in ("[System] Incident", "Incident", "Task", "Bug"):
+        # 5. Fallback priority based on configured space type (JSM vs Kanban)
+        fallback_order = (
+            ("[System] Incident", "Incident", "Task", "Bug")
+            if self.is_jsm
+            else ("Task", "Bug", "[System] Incident", "Incident")
+        )
+        for fallback_name in fallback_order:
             for vt in valid_types:
                 if vt.lower() == fallback_name.lower():
                     logger.warning(
@@ -208,27 +223,28 @@ class JiraClient:
                 return self._request("POST", "/rest/api/3/issue", payload)
             raise
 
-    def add_comment(self, issue_key: str, comment_adf: Dict[str, Any], internal: bool = True) -> Dict[str, Any]:
+    def add_comment(self, issue_key: str, comment_adf: Dict[str, Any], internal: Optional[bool] = None) -> Dict[str, Any]:
         """
         Add a comment with Atlassian Document Format (ADF) to an existing Jira issue.
-        When internal=True (default), attaches the Jira Service Management 'sd.public.comment'
-        property so AWS diagnostic details and RCA notes stay internal to SRE/on-call responders
-        and are never sent to external portal customers.
+        When internal is None, defaults to True for Jira Service Management (JSM) spaces
+        (attaching 'sd.public.comment' so AWS details stay internal to responders) and
+        False for standard Jira Software Kanban spaces.
         """
+        use_internal = self.is_jsm if internal is None else internal
         payload: Dict[str, Any] = {"body": comment_adf}
-        if internal:
+        if use_internal:
             payload["properties"] = [
                 {
                     "key": "sd.public.comment",
                     "value": {"internal": True}
                 }
             ]
-        logger.info(f"Adding {'internal ' if internal else ''}comment to Jira issue {issue_key}...")
+        logger.info(f"Adding {'internal ' if use_internal else ''}comment to Jira issue {issue_key}...")
         try:
             return self._request("POST", f"/rest/api/3/issue/{issue_key}/comment", payload)
         except JiraClientError as e:
             # Fallback cleanly if a non-JSM project rejects the sd.public.comment property
-            if internal and e.status_code == 400 and "properties" in (e.response_body or "").lower():
+            if use_internal and e.status_code == 400 and "properties" in (e.response_body or "").lower():
                 logger.warning(f"Retrying comment on {issue_key} without JSM internal property...")
                 return self._request("POST", f"/rest/api/3/issue/{issue_key}/comment", {"body": comment_adf})
             raise

@@ -100,8 +100,11 @@ def get_jira_client() -> Optional[JiraClient]:
         base_url = data.get("jira_base_url") or data.get("baseUrl")
         user_email = data.get("jira_user_email") or data.get("email")
         api_token = data.get("jira_api_token") or data.get("apiToken")
-        project_key = data.get("jira_project_key", "INC")
-        issue_type = data.get("jira_issue_type", "Incident")
+        project_key = data.get("jira_project_key", "KAN")
+        issue_type = data.get("jira_issue_type", "Task")
+        space_type = data.get("jira_space_type") or (
+            "jsm" if "incident" in str(issue_type).lower() else "kanban"
+        )
 
         if base_url and user_email and api_token:
             _JIRA_CLIENT = JiraClient(
@@ -109,7 +112,8 @@ def get_jira_client() -> Optional[JiraClient]:
                 user_email=user_email,
                 api_token=api_token,
                 default_project_key=project_key,
-                default_issue_type=issue_type
+                default_issue_type=issue_type,
+                space_type=space_type
             )
             return _JIRA_CLIENT
     except Exception as e:
@@ -408,9 +412,9 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 "Open AWS DevOps Agent Space",
                 console_url
             ))
-            jira.add_comment(issue_key, ack_doc, internal=True)
+            jira.add_comment(issue_key, ack_doc)
             jira.transition_issue_any(issue_key, ["Investigating", "Work in progress", "In Progress"])
-            logger.info(f"Posted internal acknowledgment note on Jira issue {issue_key}")
+            logger.info(f"Posted acknowledgment comment on Jira issue {issue_key}")
         except Exception as e:
             logger.warning(f"Could not post acknowledgment comment to Jira issue {issue_key}: {e}")
 

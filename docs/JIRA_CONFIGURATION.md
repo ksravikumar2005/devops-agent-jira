@@ -37,36 +37,40 @@ Ensure the Atlassian user account associated with the API token has sufficient p
 
 ---
 
-## 3. Recommended Space Template: Jira Service Management (`Incident response`)
+## 3. Supported Jira Space Templates (Selectable at Deploy Time)
 
-This integration is tailored for the **Jira Service Management — Incident response** space template:
+During deployment (`setup-jira-integration.sh` or `--jira-space kanban|jsm`), pick whichever Jira space template matches your team:
 
-### A. Jira Service Management (`Incident response`) — *Recommended*
-1. In Jira, click **Create space** (or **Projects > Create project**) and select **Incident response** (*Jira Service Management*).
-2. Built-in ITSM work types include **`[System] Incident`** (or **`Incident`**) and **`[System] Problem`**.
-3. When running the setup script, press Enter for **`Incident`** — the setup script and Lambda functions automatically resolve it to **`[System] Incident`** if your JSM space uses the `[System]` prefix.
-4. **Zero Manual Labels Needed**: Creating any `[System] Incident` or `Incident` automatically qualifies to trigger an AWS DevOps Agent investigation.
-5. **Internal Responder Notes**: All AWS DevOps Agent progress updates and Root Cause Analysis (RCA) panels are posted with `sd.public.comment` (`internal: true`), so AWS account IDs, ARNs, and logs remain strictly **Internal Notes** visible only to your SRE/on-call team — never emailed to external portal customers.
-6. **Automatic ITSM Transitions**: Incidents automatically transition to **`Investigating`** or **`Work in progress`** when analysis begins, while leaving final **`Resolved`** / **`Closed`** approval to your human responders.
+### A. Jira Software — `Kanban` (`--jira-space kanban`)
+- **Best for**: Fastest setup on standard Jira Software (no Jira Service Management plan needed).
+- **Work types**: Uses **`Task`** or **`Bug`** (automatically detected).
+- **Comments**: Standard Jira comments visible to project members.
+- **Workflow**: Moves tickets from `To Do` → `In Progress` when analysis runs.
+- **Triggering AWS**: Add the label `aws-devops-agent` (or `incident` / `alert`) or post a `/investigate` comment.
+- *(Optional)* To add a custom `Incident` type to a Kanban project: go to **Project settings > Issue types > + Add issue type**, name it `Incident`, and click **Create**.
 
-### B. Standard Jira Software Projects (Kanban / Scrum) — *Also Supported*
-If you use a Team-managed Kanban project instead of Jira Service Management, the setup script automatically falls back to **`Task`** or **`Bug`**, and you can trigger investigations using the `aws-devops-agent` label or `/investigate` comment.
+### B. Jira Service Management — `Incident response` (`--jira-space jsm`)
+- **Best for**: Dedicated SRE and ITSM incident workflows.
+- **Work types**: Built-in **`[System] Incident`** (or **`Incident`**) and **`[System] Problem`** — automatically resolved when you press Enter for `Incident` during setup.
+- **Private Internal Notes**: All AWS DevOps Agent updates and Root Cause Analysis (RCA) panels are posted with `sd.public.comment` (`internal: true`), keeping AWS account IDs, ARNs, and logs private to your SRE/on-call responders and hidden from external customers.
+- **Workflow**: Automatically transitions incidents to **`Investigating`** or **`Work in progress`**, while leaving final **`Resolved`** / **`Closed`** approval to human responders.
+- **Triggering AWS**: Creating any `[System] Incident` or `Incident` automatically qualifies — no manual labels required!
 
 ---
 
 ## 4. Issue Creation Screen Fields (Avoid Blocking Required Fields)
 
-When the AWS Lambda function creates an incident via REST API v3, it sends:
-- **Project**: Target Project Key (e.g. `INC`, `OPS`, or `ITSM`)
+When the AWS Lambda function creates a ticket via REST API v3, it sends:
+- **Project**: Target Project Key (e.g. `KAN` for Kanban, `INC` for Incident response)
 - **Summary**: Investigation title with symptom
 - **Description**: Rich Atlassian Document Format (ADF) context block
-- **Issue Type**: `[System] Incident` (or `Incident`, auto-resolved)
+- **Issue Type**: `Task`/`Bug` (Kanban) or `[System] Incident`/`Incident` (JSM Incident response)
 - **Priority**: `Highest` (Critical/Sev-1/Outage), `High` (5xx/Latency/Alarm), or `Medium`
 - **Labels**: `aws-devops-agent`, `incident-management`, `automated-investigation`
 
 > [!IMPORTANT]
-> **Check Required JSM Fields**:  
-> In **Project settings > Request types / Fields**, verify that optional ITSM custom fields (such as *Affected services*, *Approvers*, *Impact*, or *Urgency*) are **NOT** marked as strictly **Required** on the create screen. If a custom field is strictly required, Jira will reject automated API creation unless that field is populated.
+> **Check Required Fields**:  
+> In **Project settings > Request types / Fields**, verify that optional custom fields (such as *Affected services*, *Approvers*, *Affects Version*, or *Component*) are **NOT** marked as strictly **Required** on the create screen. If a custom field is strictly required, Jira will reject automated API creation unless that field is populated.
 
 ---
 
@@ -87,12 +91,13 @@ This option requires **no public AWS Lambda URL**, uses native AWS DevOps Agent 
 4. Select **API Key (Bearer Token)** authentication and copy both the **Webhook URL** and **API Key**.
 
 #### Step 5.2A: Create a Jira Automation Rule ("Send web request")
-1. In Jira Service Management, open your **Incident response** project (e.g. `INC`) and go to **Project settings > Automation** *(or **Settings ⚙️ > System > Global automation**)*.
+1. In Jira, open your project (`KAN` or `INC`) and go to **Project settings > Automation** *(or **Settings ⚙️ > System > Global automation**)*.
 2. Click **Create rule**.
 3. **Trigger**: Choose **Work item created** *(or **Issue created**)*.
-4. **Condition (Tailored for JSM Incident Response)**: Add an **IF** condition:
-   - **Work item fields condition**: `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)* — no manual label needed!
-   - *(Optional)* Add `Labels` **does not contain** `automated-investigation` so incidents created by AWS DevOps Agent do not re-trigger the rule.
+4. **Condition** *(choose based on your Jira Space Template)*:
+   - **Kanban**: `Labels` **contains any of** `aws-devops-agent`, `incident`, `alert`.
+   - **Jira Service Management (`Incident response`)**: `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)* — no manual label needed!
+   - *(Optional for both)* Add `Labels` **does not contain** `automated-investigation` so tickets created by AWS DevOps Agent do not re-trigger the rule.
 5. **Action**: Add **Send web request**:
    - **Web request URL**: Paste your **AWS DevOps Agent Space Webhook URL**.
    - **HTTP method**: `POST`
@@ -209,21 +214,26 @@ When engineers interact with or modify an existing Jira ticket, the webhook rece
 
 ---
 
-## 7. Useful Jira Service Management Queues & Dashboards (JQL)
+## 7. Useful Jira Filters, Queues & Dashboards (JQL)
 
-Create saved queues and dashboard gadgets in your **Incident response** project (replace `INC` with your project key):
+Create saved filters, queues, and dashboard gadgets for your space:
 
-### Open AWS DevOps Agent Incidents:
+### For Jira Software (Kanban — e.g. project `KAN`):
+```jql
+project = "KAN" AND labels = "aws-devops-agent" AND statusCategory != Done ORDER BY created DESC
+```
+
+### For Jira Service Management (Incident response — e.g. project `INC`):
 ```jql
 project = "INC" AND issuetype in ("[System] Incident", "Incident") AND statusCategory != Done ORDER BY priority DESC, created DESC
 ```
 
-### Incidents Ready for Responder Review (RCA Completed):
+### Investigations with Completed RCA:
 ```jql
-project = "INC" AND labels = "rca-completed" AND statusCategory != Done ORDER BY updated DESC
+labels = "rca-completed" AND statusCategory != Done ORDER BY updated DESC
 ```
 
 ### Failed or Incomplete Investigations:
 ```jql
-project = "INC" AND labels = "investigation-failed" ORDER BY updated DESC
+labels = "investigation-failed" ORDER BY updated DESC
 ```

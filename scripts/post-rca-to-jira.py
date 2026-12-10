@@ -34,12 +34,15 @@ def get_jira_client(secret_name: str, region: str) -> JiraClient:
     sm = boto3.client("secretsmanager", region_name=region)
     resp = sm.get_secret_value(SecretId=secret_name)
     data = json.loads(resp["SecretString"])
+    issue_type = data.get("jira_issue_type", "Task")
+    space_type = data.get("jira_space_type") or ("jsm" if "incident" in str(issue_type).lower() else "kanban")
     return JiraClient(
         base_url=data.get("jira_base_url") or data.get("baseUrl"),
         user_email=data.get("jira_user_email") or data.get("email"),
         api_token=data.get("jira_api_token") or data.get("apiToken"),
-        default_project_key=data.get("jira_project_key", "INC"),
-        default_issue_type=data.get("jira_issue_type", "[System] Incident")
+        default_project_key=data.get("jira_project_key", "KAN"),
+        default_issue_type=issue_type,
+        space_type=space_type
     )
 
 def get_mapped_issue_key(table_name: str, task_id: str, region: str) -> Optional[str]:

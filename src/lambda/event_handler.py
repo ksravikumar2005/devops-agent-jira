@@ -56,8 +56,11 @@ def get_jira_client() -> JiraClient:
         base_url = secret_data.get("jira_base_url") or secret_data.get("baseUrl")
         user_email = secret_data.get("jira_user_email") or secret_data.get("email")
         api_token = secret_data.get("jira_api_token") or secret_data.get("apiToken")
-        project_key = secret_data.get("jira_project_key", "OPS")
-        issue_type = secret_data.get("jira_issue_type", "Incident")
+        project_key = secret_data.get("jira_project_key", "KAN")
+        issue_type = secret_data.get("jira_issue_type", "Task")
+        space_type = secret_data.get("jira_space_type") or (
+            "jsm" if "incident" in str(issue_type).lower() else "kanban"
+        )
 
         if not base_url or not user_email or not api_token:
             raise ValueError("Secret must contain 'jira_base_url', 'jira_user_email', and 'jira_api_token'.")
@@ -67,7 +70,8 @@ def get_jira_client() -> JiraClient:
             user_email=user_email,
             api_token=api_token,
             default_project_key=project_key,
-            default_issue_type=issue_type
+            default_issue_type=issue_type,
+            space_type=space_type
         )
         return _CACHED_JIRA_CLIENT
     except ClientError as e:
@@ -289,7 +293,7 @@ def handle_investigation_created(event: Dict[str, Any], jira: JiraClient):
             "Open AWS DevOps Agent Space",
             console_link
         ))
-        jira.add_comment(originating_key, ack_doc, internal=True)
+        jira.add_comment(originating_key, ack_doc)
         jira.transition_issue_any(originating_key, ["Investigating", "Work in progress", "In Progress"])
         save_mapping(
             task_id=task_id,
@@ -401,7 +405,7 @@ def handle_investigation_in_progress(event: Dict[str, Any], jira: JiraClient):
         f"AWS DevOps Agent is actively querying CloudWatch metrics, OpenSearch logs, and X-Ray traces to isolate root cause."
     ))
 
-    jira.add_comment(issue_key, doc, internal=True)
+    jira.add_comment(issue_key, doc)
     jira.transition_issue_any(issue_key, ["Investigating", "Work in progress", "In Progress"])
     update_mapping_status(task_id, "IN_PROGRESS")
 
@@ -625,11 +629,11 @@ def handle_investigation_completed(event: Dict[str, Any], jira: JiraClient):
         console_link
     ))
 
-    # Add internal RCA note to Jira Service Management Incident
-    jira.add_comment(issue_key, doc, internal=True)
+    # Add RCA note (automatically internal on JSM spaces, standard comment on Kanban spaces)
+    jira.add_comment(issue_key, doc)
     jira.update_issue_labels(issue_key, ["rca-completed", "aws-aidevops-analyzed"])
 
-    # Move JSM Incident workflow forward for responder review (never auto-close without human approval)
+    # Move workflow forward for responder review (never auto-close without human approval)
     jira.transition_issue_any(issue_key, ["Work in progress", "In Progress", "Under Review", "Investigating"])
 
     update_mapping_status(task_id, "COMPLETED")
@@ -692,7 +696,7 @@ def handle_investigation_failed(event: Dict[str, Any], jira: JiraClient):
         console_link
     ))
 
-    jira.add_comment(issue_key, doc, internal=True)
+    jira.add_comment(issue_key, doc)
     jira.update_issue_labels(issue_key, ["investigation-failed"])
     update_mapping_status(task_id, "FAILED")
 

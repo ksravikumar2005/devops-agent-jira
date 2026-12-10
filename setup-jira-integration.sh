@@ -36,6 +36,7 @@ DO_CLEANUP=false
 NON_INTERACTIVE="${NON_INTERACTIVE:-false}"
 FORCE_YES=false
 INBOUND_MODE="${INBOUND_MODE:-}"
+JIRA_SPACE_TYPE="${JIRA_SPACE_TYPE:-}"
 
 while [[ "$#" -gt 0 ]]; do
     case "$1" in
@@ -56,12 +57,17 @@ while [[ "$#" -gt 0 ]]; do
             INBOUND_MODE="$2"
             shift 2
             ;;
+        --jira-space|-s)
+            JIRA_SPACE_TYPE="$2"
+            shift 2
+            ;;
         --help|-h)
             echo -e "${BOLD}Usage:${NC} $0 [OPTIONS]"
             echo ""
             echo "Options:"
             echo "  -c, --cleanup                   Teardown and delete all AWS integration resources"
             echo "  -m, --inbound-mode <mode>       Inbound trigger mode: 'native' (Option 1) or 'lambda' (Option 2)"
+            echo "  -s, --jira-space <type>         Jira space template: 'kanban' (Jira Software) or 'jsm' (Incident response)"
             echo "  -y, --non-interactive           Run without prompts using environment variables"
             echo "  -f, --force                     Skip confirmation prompts during cleanup"
             echo "  -h, --help                      Show this help message and exit"
@@ -71,11 +77,12 @@ while [[ "$#" -gt 0 ]]; do
             echo "  AGENT_SPACE_ID          AWS DevOps Agent Space ID (or AGENT_SPACE_NAME)"
             echo "  INBOUND_MODE            'native' (DevOps Agent built-in webhook + Jira Automation)"
             echo "                          or 'lambda' (Lambda Webhook Receiver + Jira System Webhook)"
+            echo "  JIRA_SPACE_TYPE         'kanban' (Jira Software Kanban) or 'jsm' (Jira Service Management Incident response)"
             echo "  JIRA_URL                Atlassian Jira Cloud base URL (https://<org>.atlassian.net)"
             echo "  JIRA_EMAIL              Atlassian Admin / User Email"
             echo "  JIRA_TOKEN              Atlassian API Token"
-            echo "  JIRA_PROJECT            Jira Project Key (e.g. KAN, OPS)"
-            echo "  JIRA_ISSUE_TYPE         Jira Issue Type (e.g. Task, Incident, Bug)"
+            echo "  JIRA_PROJECT            Jira Project Key (e.g. KAN for Kanban, INC for Incident response)"
+            echo "  JIRA_ISSUE_TYPE         Jira Issue Type (e.g. Task for Kanban, Incident/[System] Incident for JSM)"
             echo "  TEST_SCENARIO           Verification scenario (1=Outbound, 2=Inbound, 3=Skip)"
             echo "  NON_INTERACTIVE         Enable headless mode (true/false, default: false)"
             exit 0
@@ -289,16 +296,63 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# 3. Jira Cloud Admin Credentials & Pre-Flight Validation
+# 3. Jira Space Template Selection & Credentials Pre-Flight Validation
 # ------------------------------------------------------------------------------
 echo -e "\n${BLUE}==> [3/6] Configuring Atlassian Jira Cloud Connection...${NC}"
+
+# Select Jira Space Template: Kanban vs Jira Service Management (Incident response)
+echo -e "\n  ${CYAN}Select your Jira Space Template:${NC}"
+echo -e "    ${BOLD}1) Jira Software — Kanban${NC} (Fastest setup)"
+echo -e "       - Uses standard Jira Software board (To Do -> In Progress -> Done)."
+echo -e "       - Uses Task/Bug work types and standard comments."
+echo -e "       - Triggers via 'aws-devops-agent' label or '/investigate' comment."
+echo -e ""
+echo -e "    ${BOLD}2) Jira Service Management — Incident response${NC} (Dedicated SRE / ITSM)"
+echo -e "       - Uses '[System] Incident' / 'Incident' work type and ITSM workflow (Investigating / Work in progress)."
+echo -e "       - Posts AWS findings & RCA as private Internal Notes (never sent to external customers)."
+echo -e "       - Auto-triggers on any new Incident — no manual labels required!\n"
+
+if [ -n "$JIRA_SPACE_TYPE" ]; then
+    JIRA_SPACE_TYPE=$(echo "$JIRA_SPACE_TYPE" | tr '[:upper:]' '[:lower:]')
+    if [ "$JIRA_SPACE_TYPE" = "2" ] || [ "$JIRA_SPACE_TYPE" = "jsm" ] || [ "$JIRA_SPACE_TYPE" = "incident" ] || [ "$JIRA_SPACE_TYPE" = "incident-management" ] || [ "$JIRA_SPACE_TYPE" = "incident-response" ]; then
+        JIRA_SPACE_TYPE="jsm"
+    else
+        JIRA_SPACE_TYPE="kanban"
+    fi
+    echo -e "  Selected Jira Space Template: ${BOLD}${JIRA_SPACE_TYPE}${NC}"
+elif [ "$NON_INTERACTIVE" = true ]; then
+    if [[ "$(echo "${JIRA_ISSUE_TYPE:-}" | tr '[:upper:]' '[:lower:]')" == *"incident"* ]]; then
+        JIRA_SPACE_TYPE="jsm"
+    else
+        JIRA_SPACE_TYPE="kanban"
+    fi
+    echo -e "  Selected Jira Space Template (non-interactive): ${BOLD}${JIRA_SPACE_TYPE}${NC}"
+else
+    read -rp "Select Jira Space Template [1=Kanban / 2=Incident response] (default: 1): " SPACE_CHOICE
+    SPACE_CHOICE="${SPACE_CHOICE:-1}"
+    if [ "$SPACE_CHOICE" = "2" ]; then
+        JIRA_SPACE_TYPE="jsm"
+    else
+        JIRA_SPACE_TYPE="kanban"
+    fi
+fi
+
+if [ "$JIRA_SPACE_TYPE" = "jsm" ]; then
+    echo -e "  ${GREEN}✓ Jira Service Management (Incident response) selected — internal responder notes enabled.${NC}"
+    DEFAULT_PROJ_KEY="INC"
+    DEFAULT_ITYPE="Incident"
+else
+    echo -e "  ${GREEN}✓ Jira Software (Kanban) selected — standard board workflow enabled.${NC}"
+    DEFAULT_PROJ_KEY="KAN"
+    DEFAULT_ITYPE="Task"
+fi
 
 # Normalize environment variable names
 JIRA_URL="${JIRA_URL:-$JIRA_BASE_URL}"
 JIRA_EMAIL="${JIRA_EMAIL:-$JIRA_USER_EMAIL}"
 JIRA_TOKEN="${JIRA_TOKEN:-$JIRA_API_TOKEN}"
-JIRA_PROJECT="${JIRA_PROJECT:-${JIRA_PROJECT_KEY:-INC}}"
-JIRA_ISSUE_TYPE="${JIRA_ISSUE_TYPE:-Incident}"
+JIRA_PROJECT="${JIRA_PROJECT:-${JIRA_PROJECT_KEY:-$DEFAULT_PROJ_KEY}}"
+JIRA_ISSUE_TYPE="${JIRA_ISSUE_TYPE:-$DEFAULT_ITYPE}"
 
 JIRA_VALID=false
 while [ "$JIRA_VALID" = false ]; do
@@ -361,8 +415,8 @@ while [ "$JIRA_VALID" = false ]; do
             AVAILABLE_TYPES_DISPLAY=$(echo "$PROJ_JSON" | jq -r '[.issueTypes[]? | select(.subtask==false) | .name] | join(", ")' 2>/dev/null || echo "")
             echo -e "  Available Issue Types in ${JIRA_PROJECT}: ${CYAN}${AVAILABLE_TYPES_DISPLAY}${NC}"
 
-            # Resolve exact match -> case-insensitive match -> JSM '[System] Incident' -> Incident-like -> Task -> Bug -> first valid
-            RESOLVED_ISSUE_TYPE=$(echo "$PROJ_JSON" | jq -r --arg req "$JIRA_ISSUE_TYPE" '
+            # Resolve exact match -> case-insensitive match -> space-type preferred fallback (JSM vs Kanban)
+            RESOLVED_ISSUE_TYPE=$(echo "$PROJ_JSON" | jq -r --arg req "$JIRA_ISSUE_TYPE" --arg stype "$JIRA_SPACE_TYPE" '
                 [.issueTypes[]? | select(.subtask==false) | .name] as $types |
                 ($req | ascii_downcase) as $r |
                 (
@@ -370,16 +424,23 @@ while [ "$JIRA_VALID" = false ]; do
                     ($types[] | select((. | ascii_downcase) == $r)) //
                     (if ($r | contains("incident")) then ($types[] | select((. | ascii_downcase) == "[system] incident")) else empty end) //
                     (if ($r | contains("incident")) then ($types[] | select((. | ascii_downcase) | contains("incident"))) else empty end) //
-                    ($types[] | select((. | ascii_downcase) == "[system] incident")) //
-                    ($types[] | select((. | ascii_downcase) == "incident")) //
-                    ($types[] | select((. | ascii_downcase) == "task")) //
-                    ($types[] | select((. | ascii_downcase) == "bug")) //
+                    (if $stype == "jsm" then
+                        (($types[] | select((. | ascii_downcase) == "[system] incident")) //
+                         ($types[] | select((. | ascii_downcase) == "incident")) //
+                         ($types[] | select((. | ascii_downcase) == "task")) //
+                         ($types[] | select((. | ascii_downcase) == "bug")))
+                     else
+                        (($types[] | select((. | ascii_downcase) == "task")) //
+                         ($types[] | select((. | ascii_downcase) == "bug")) //
+                         ($types[] | select((. | ascii_downcase) == "[system] incident")) //
+                         ($types[] | select((. | ascii_downcase) == "incident")))
+                     end) //
                     $types[0] // empty
                 )
             ' 2>/dev/null | head -n 1)
 
             if [ -n "$RESOLVED_ISSUE_TYPE" ] && [ "$RESOLVED_ISSUE_TYPE" != "$JIRA_ISSUE_TYPE" ]; then
-                echo -e "  ${GREEN}✓ Auto-resolved Jira Service Management issue type '${JIRA_ISSUE_TYPE}' -> '${RESOLVED_ISSUE_TYPE}'.${NC}"
+                echo -e "  ${GREEN}✓ Auto-resolved issue type '${JIRA_ISSUE_TYPE}' -> '${RESOLVED_ISSUE_TYPE}'.${NC}"
                 JIRA_ISSUE_TYPE="$RESOLVED_ISSUE_TYPE"
             fi
             JIRA_VALID=true
@@ -431,6 +492,7 @@ SECRET_PAYLOAD=$(jq -n \
   --arg token "$JIRA_TOKEN" \
   --arg proj "$JIRA_PROJECT" \
   --arg itype "$JIRA_ISSUE_TYPE" \
+  --arg stype "$JIRA_SPACE_TYPE" \
   --arg wsec "$WEBHOOK_SECRET_TOKEN" \
   '{
     jira_base_url: $url,
@@ -438,6 +500,7 @@ SECRET_PAYLOAD=$(jq -n \
     jira_api_token: $token,
     jira_project_key: $proj,
     jira_issue_type: $itype,
+    jira_space_type: $stype,
     webhook_secret_token: $wsec
   }')
 
@@ -754,6 +817,7 @@ echo -e "${GREEN}${BOLD}       DEPLOYMENT COMPLETE! AWS DEVOPS AGENT + JIRA IS A
 echo -e "${GREEN}==============================================================================${NC}"
 echo -e "  AWS Region:             ${BOLD}${TARGET_REGION}${NC}"
 echo -e "  Inbound Trigger Mode:   ${BOLD}${INBOUND_MODE}${NC}"
+echo -e "  Jira Space Template:    ${BOLD}${JIRA_SPACE_TYPE}${NC} (Issue Type: ${JIRA_ISSUE_TYPE})"
 echo -e "  Secrets Manager Secret: ${BOLD}${SECRET_NAME}${NC}"
 echo -e "  DynamoDB State Table:   ${BOLD}${TABLE_NAME}${NC}"
 echo -e "  EventBridge Rule:       ${BOLD}${STACK_NAME}-InvestigationRule${NC}"
@@ -767,7 +831,11 @@ if [ "$INBOUND_MODE" = "native" ]; then
     echo -e "  1. In AWS Console, open AWS DevOps Agent > Agent Space (${AGENT_SPACE_ID}) > Capabilities > Webhooks > Add."
     echo -e "  2. Choose 'API Key (Bearer Token)' authentication and copy the Webhook URL and API Key."
     echo -e "  3. In Jira, go to Project settings > Automation (or Settings > System > Global automation) > Create rule."
-    echo -e "  4. Trigger: 'Work item created' (with condition: Work type is '[System] Incident' or 'Incident' — no label required!)."
+    if [ "$JIRA_SPACE_TYPE" = "jsm" ]; then
+        echo -e "  4. Trigger: 'Work item created' (Condition: Work type equals '[System] Incident' or 'Incident' — no label required!)."
+    else
+        echo -e "  4. Trigger: 'Work item created' (Condition: Labels contains any of 'aws-devops-agent', 'incident', 'alert')."
+    fi
     echo -e "  5. Action: 'Send web request':"
     echo -e "     - Web request URL: <Your AWS DevOps Agent Space Webhook URL>"
     echo -e "     - HTTP method: POST"
