@@ -83,6 +83,8 @@ while [[ "$#" -gt 0 ]]; do
             echo "  JIRA_TOKEN                    Atlassian API Token"
             echo "  JIRA_PROJECT                  Jira Project Key (e.g. KAN for Kanban, INC for Incident response)"
             echo "  JIRA_ISSUE_TYPE               Jira Issue Type (e.g. Task for Kanban, Incident/[System] Incident for JSM)"
+            echo "  ALERT_EMAIL                   Optional: Email for CloudWatch Alarm alerts (Lambda errors, throttles, DLQ)"
+            echo "  MAPPING_TTL_DAYS              Optional: DynamoDB mapping retention in days (default: 90)"
             echo "  TEST_SCENARIO                 Verification scenario (1=Outbound, 2=Inbound, 3=Skip)"
             echo "  NON_INTERACTIVE               Enable headless mode (true/false, default: false)"
             exit 0
@@ -539,6 +541,13 @@ fi
 # ------------------------------------------------------------------------------
 echo -e "\n${BLUE}==> [5/6] Deploying CloudFormation Stack & Serverless Infrastructure...${NC}"
 
+MAPPING_TTL_DAYS="${MAPPING_TTL_DAYS:-90}"
+ALERT_EMAIL="${ALERT_EMAIL:-}"
+if [ "$NON_INTERACTIVE" != true ] && [ -z "$ALERT_EMAIL" ]; then
+    read -rp "Optional email for CloudWatch error/DLQ alerts [press Enter to skip]: " INPUT_ALERT_EMAIL
+    ALERT_EMAIL="${INPUT_ALERT_EMAIL:-}"
+fi
+
 TEMP_ZIP="/tmp/devops-agent-jira-package-$$.zip"
 echo -e "  Packaging EventHandler Lambda into ${TEMP_ZIP}..."
 
@@ -556,19 +565,29 @@ aws cloudformation deploy \
         DynamoDBTableName="$TABLE_NAME" \
         AgentSpaceId="$AGENT_SPACE_ID" \
         LogLevel="INFO" \
+        MappingTtlDays="$MAPPING_TTL_DAYS" \
+        AlertEmail="$ALERT_EMAIL" \
     --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM \
     --region "$TARGET_REGION"
 
-echo -e "  ${GREEN}[OK] CloudFormation resources provisioned (zero public Lambda URLs).${NC}"
+echo -e "  ${GREEN}[OK] CloudFormation resources provisioned (zero public Lambda URLs, SQS DLQ, CloudWatch Alarms, X-Ray, arm64).${NC}"
 
-# Upload packaged Lambda code
+# Upload packaged Lambda code (wait first in case architecture/config update is still finalizing)
 LAMBDA_FUNCTION_NAME="${STACK_NAME}-EventHandler"
 
 echo -e "  Updating Lambda code for ${LAMBDA_FUNCTION_NAME}..."
+aws lambda wait function-updated-v2 \
+    --function-name "$LAMBDA_FUNCTION_NAME" \
+    --region "$TARGET_REGION" 2>/dev/null || true
+
 aws lambda update-function-code \
     --function-name "$LAMBDA_FUNCTION_NAME" \
     --zip-file "fileb://${TEMP_ZIP}" \
     --region "$TARGET_REGION" > /dev/null
+
+aws lambda wait function-updated-v2 \
+    --function-name "$LAMBDA_FUNCTION_NAME" \
+    --region "$TARGET_REGION" 2>/dev/null || true
 
 rm -f "$TEMP_ZIP"
 echo -e "  ${GREEN}[OK] EventHandler Lambda updated and active.${NC}"
@@ -777,9 +796,14 @@ echo -e "${GREEN}===============================================================
 echo -e "  AWS Region:             ${BOLD}${TARGET_REGION}${NC}"
 echo -e "  Jira Space Template:    ${BOLD}${JIRA_SPACE_TYPE}${NC} (Issue Type: ${JIRA_ISSUE_TYPE})"
 echo -e "  Secrets Manager Secret: ${BOLD}${SECRET_NAME}${NC}"
-echo -e "  DynamoDB State Table:   ${BOLD}${TABLE_NAME}${NC}"
-echo -e "  EventBridge Rule:       ${BOLD}${STACK_NAME}-InvestigationRule${NC}"
-echo -e "  Lambda Event Handler:   ${BOLD}${LAMBDA_FUNCTION_NAME}${NC} (no public URL)"
+echo -e "  DynamoDB State Table:   ${BOLD}${TABLE_NAME}${NC} (PITR, ${MAPPING_TTL_DAYS}-day TTL, Retained)"
+echo -e "  EventBridge Rule:       ${BOLD}${STACK_NAME}-InvestigationRule${NC} (5 retries + DLQ)"
+echo -e "  Lambda Event Handler:   ${BOLD}${LAMBDA_FUNCTION_NAME}${NC} (arm64 Graviton2, X-Ray Active, no public URL)"
+echo -e "  SQS Dead-Letter Queue:  ${BOLD}${STACK_NAME}-EventHandler-DLQ${NC} (14-day retention, SSE-SQS)"
+echo -e "  CloudWatch Alarms:      ${BOLD}Errors, Throttles, DLQ Messages${NC}"
+if [ -n "$ALERT_EMAIL" ]; then
+    echo -e "  Alert Notifications:    ${BOLD}${ALERT_EMAIL}${NC} (check your inbox to confirm SNS subscription)"
+fi
 echo -e "  Jira Project:           ${BOLD}${JIRA_PROJECT} (${JIRA_URL})${NC}"
 echo -e "  Ops Agent Webhook:      ${BOLD}${OPS_AGENT_WEBHOOK_URL}${NC} (Auth: API Key)"
 

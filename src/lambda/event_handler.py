@@ -7,6 +7,7 @@ State is maintained in Amazon DynamoDB to map task_id <-> Jira issue keys.
 import os
 import re
 import json
+import time
 import logging
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional
@@ -15,8 +16,40 @@ import boto3
 from botocore.exceptions import ClientError
 from jira_client import JiraClient, ADFBuilder
 
-logger = logging.getLogger()
-logger.setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
+
+class JsonLogFormatter(logging.Formatter):
+    """Zero-dependency structured JSON formatter for CloudWatch Logs Insights."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        log_entry: Dict[str, Any] = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        extra_fields = getattr(record, "fields", None)
+        if isinstance(extra_fields, dict):
+            log_entry.update(extra_fields)
+        if record.exc_info:
+            log_entry["exception"] = self.formatException(record.exc_info)
+        return json.dumps(log_entry, default=str)
+
+
+def _configure_logging() -> logging.Logger:
+    root_logger = logging.getLogger()
+    root_logger.setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
+    formatter = JsonLogFormatter()
+    if root_logger.handlers:
+        for handler in root_logger.handlers:
+            handler.setFormatter(formatter)
+    else:
+        stream_handler = logging.StreamHandler()
+        stream_handler.setFormatter(formatter)
+        root_logger.addHandler(stream_handler)
+    return root_logger
+
+
+logger = _configure_logging()
 
 # AWS Clients
 secrets_client = boto3.client("secretsmanager")
@@ -34,10 +67,19 @@ for _client_name in ("ops-agent", "devops-agent", "aidevops"):
 SECRET_NAME = os.environ.get("JIRA_SECRET_NAME", "devops-agent/jira-credentials")
 DYNAMODB_TABLE_NAME = os.environ.get("DYNAMODB_TABLE_NAME", "devops-agent-jira-mappings")
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
+try:
+    TTL_DAYS = max(1, int(os.environ.get("TTL_DAYS", "90")))
+except (ValueError, TypeError):
+    TTL_DAYS = 90
 
 # Global caches for warm containers
 _CACHED_JIRA_CLIENT = None
 _CACHED_DDB_TABLE = None
+
+
+def _compute_ttl_epoch(days: int = TTL_DAYS) -> int:
+    """Return Unix epoch seconds for DynamoDB TTL expiration."""
+    return int(time.time()) + (days * 86400)
 
 
 def get_jira_client() -> JiraClient:
@@ -103,9 +145,10 @@ def get_mapped_issue_key(task_id: str) -> Optional[str]:
 
 
 def save_mapping(task_id: str, issue_key: str, agent_space_id: str, execution_id: str, status: str, summary: str):
-    """Save taskId <-> Jira issueKey relationship (and reverse JIRA# lookup) to DynamoDB."""
+    """Save taskId <-> Jira issueKey relationship (and reverse JIRA# lookup) to DynamoDB with TTL."""
     table = get_state_table()
     now_iso = datetime.now(timezone.utc).isoformat()
+    expires_at = _compute_ttl_epoch()
     try:
         table.put_item(
             Item={
@@ -116,7 +159,8 @@ def save_mapping(task_id: str, issue_key: str, agent_space_id: str, execution_id
                 "status": status,
                 "summary": summary,
                 "createdAt": now_iso,
-                "updatedAt": now_iso
+                "updatedAt": now_iso,
+                "expiresAt": expires_at
             }
         )
         table.put_item(
@@ -126,12 +170,19 @@ def save_mapping(task_id: str, issue_key: str, agent_space_id: str, execution_id
                 "agentSpaceId": agent_space_id,
                 "status": "IN_PROGRESS" if status in ["INVESTIGATION_CREATED", "IN_PROGRESS"] else status,
                 "createdAt": now_iso,
-                "updatedAt": now_iso
+                "updatedAt": now_iso,
+                "expiresAt": expires_at
             }
         )
-        logger.info(f"Saved mapping: {task_id} <-> {issue_key}")
+        logger.info(
+            f"Saved mapping: {task_id} <-> {issue_key}",
+            extra={"fields": {"taskId": task_id, "issueKey": issue_key, "agentSpaceId": agent_space_id, "status": status, "expiresAt": expires_at}}
+        )
     except Exception as e:
-        logger.error(f"Failed to save mapping to DynamoDB: {e}")
+        logger.error(
+            f"Failed to save mapping to DynamoDB: {e}",
+            extra={"fields": {"taskId": task_id, "issueKey": issue_key}}
+        )
 
 
 # Strict Jira issue key pattern (e.g. KAN-8, OPS-142, PROD_INFRA-12)
@@ -217,18 +268,22 @@ def discover_originating_jira_key(
 
 
 def update_mapping_status(task_id: str, status: str):
-    """Update investigation status and timestamp in DynamoDB."""
+    """Update investigation status, timestamp, and TTL expiration in DynamoDB."""
     table = get_state_table()
     now_iso = datetime.now(timezone.utc).isoformat()
+    expires_at = _compute_ttl_epoch()
     try:
         table.update_item(
             Key={"taskId": task_id},
-            UpdateExpression="SET #s = :s, updatedAt = :u",
+            UpdateExpression="SET #s = :s, updatedAt = :u, expiresAt = :ttl",
             ExpressionAttributeNames={"#s": "status"},
-            ExpressionAttributeValues={":s": status, ":u": now_iso}
+            ExpressionAttributeValues={":s": status, ":u": now_iso, ":ttl": expires_at}
         )
     except Exception as e:
-        logger.warning(f"Failed to update mapping status in DynamoDB for {task_id}: {e}")
+        logger.warning(
+            f"Failed to update mapping status in DynamoDB for {task_id}: {e}",
+            extra={"fields": {"taskId": task_id, "status": status}}
+        )
 
 
 def build_console_url(agent_space_id: str, task_id: str, region: str = "us-east-1") -> str:
@@ -703,8 +758,20 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     """
     AWS Lambda entry point for Amazon EventBridge 'aws.aidevops' events.
     """
-    logger.info(f"Received EventBridge event: {json.dumps(event)}")
     detail_type = event.get("detail-type", "")
+    metadata = (event.get("detail") or {}).get("metadata") or {}
+    task_id = metadata.get("task_id") or metadata.get("taskId") or ""
+    agent_space_id = metadata.get("agent_space_id") or metadata.get("agentSpaceId") or ""
+    request_id = getattr(context, "aws_request_id", "") if context else ""
+    log_ctx = {
+        "detailType": detail_type,
+        "eventSource": event.get("source", ""),
+        "taskId": task_id,
+        "agentSpaceId": agent_space_id,
+        "requestId": request_id
+    }
+
+    logger.info("Received EventBridge event", extra={"fields": {**log_ctx, "eventId": event.get("id", "")}})
 
     jira = get_jira_client()
 
@@ -718,14 +785,18 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         elif detail_type in ["Investigation Failed", "Investigation Timed Out", "Investigation Cancelled"]:
             handle_investigation_failed(event, jira)
         else:
-            logger.info(f"Unhandled detail-type '{detail_type}'. Checking if it matches prefix 'Investigation'...")
+            logger.info(
+                f"Unhandled detail-type '{detail_type}'. Checking if it matches prefix 'Investigation'...",
+                extra={"fields": log_ctx}
+            )
             if detail_type.startswith("Investigation"):
                 handle_investigation_in_progress(event, jira)
             else:
-                logger.info(f"Ignoring non-investigation event detail-type: {detail_type}")
+                logger.info(f"Ignoring non-investigation event detail-type: {detail_type}", extra={"fields": log_ctx})
 
+        logger.info(f"Successfully processed {detail_type}", extra={"fields": log_ctx})
         return {"statusCode": 200, "message": f"Successfully processed {detail_type}"}
     except Exception as e:
-        logger.error(f"Error handling event {detail_type}: {str(e)}", exc_info=True)
-        # Re-raise so EventBridge can retry or DLQ can capture if configured
+        logger.error(f"Error handling event {detail_type}: {str(e)}", exc_info=True, extra={"fields": log_ctx})
+        # Re-raise so Lambda retries and routes persistent failures to EventHandlerDLQ
         raise

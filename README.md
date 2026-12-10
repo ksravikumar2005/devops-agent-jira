@@ -253,11 +253,15 @@ bash cloudshell-setup.sh --cleanup
 flowchart LR
     SRC["Non-Jira Alert Sources (CloudWatch, Console, CLI)"] -->|"Triggers Investigation"| DA["AWS Ops Agent Space (Built-In Webhook)"]
     JIRA["Atlassian Jira Cloud"] -->|"Jira Automation (Bearer API Key + Ops Agent JSON)"| DA
-    DA -->|"aws.aidevops Lifecycle Events"| EB["Amazon EventBridge Rule"]
-    EB --> EH["EventHandler Lambda (No Public URL)"]
-    EH <--> DDB["Amazon DynamoDB (State Table)"]
+    DA -->|"aws.aidevops Lifecycle Events"| EB["Amazon EventBridge Rule (Retries + DLQ)"]
+    EB --> EH["EventHandler Lambda (arm64, X-Ray, No Public URL)"]
+    EB -.->|"Delivery Failure"| DLQ["Amazon SQS Dead-Letter Queue (14d)"]
+    EH -.->|"Persistent Failure"| DLQ
+    EH <--> DDB["Amazon DynamoDB (PITR + 90d TTL)"]
     EH <--> SM["AWS Secrets Manager"]
     EH -->|"Create or Correlate Ticket, Progress Notes, Final RCA"| JIRA
+    EH -.->|"JSON Logs & Metrics"| CW["CloudWatch Alarms & X-Ray"]
+    DLQ -.->|"Queue Depth Metric"| CW
 ```
 
 ### Outbound Event Lifecycle
@@ -300,11 +304,20 @@ sequenceDiagram
 | AWS Resource | Name | Purpose |
 | :--- | :--- | :--- |
 | **AWS Secrets Manager** | `devops-agent/jira-credentials` | KMS-encrypted Jira credentials, space type (`kanban` / `jsm`), and Ops Agent Webhook URL/API Key. |
-| **Amazon DynamoDB** | `devops-agent-jira-mappings` | On-demand billing, PITR enabled, encrypted at rest; maps `taskId <-> jiraIssueKey` to prevent duplicates. |
-| **AWS Lambda** | `devops-agent-jira-integration-EventHandler` | Python 3.12 (256 MB, 60s timeout, **no public URL**); processes EventBridge events and calls Jira REST API v3. |
-| **Amazon EventBridge Rule** | `devops-agent-jira-integration-InvestigationRule` | Matches `source: ["aws.aidevops"]` and `detail-type: [{"prefix": "Investigation"}]`. |
-| **IAM Execution Role** | `devops-agent-jira-integration-ExecutionRole` | Scoped to DynamoDB table ARN, Secrets Manager secret ARN, Ops Agent APIs, and CloudWatch Logs. |
-| **CloudWatch Log Group** | `/aws/lambda/devops-agent-jira-integration-EventHandler` | 30-day retention logs. |
+| **Amazon DynamoDB** | `devops-agent-jira-mappings` | On-demand billing, PITR enabled, encrypted at rest, 90-day TTL (`expiresAt`), `DeletionPolicy: Retain`; maps `taskId <-> jiraIssueKey` to prevent duplicates. |
+| **AWS Lambda** | `devops-agent-jira-integration-EventHandler` | Python 3.12 on **AWS Graviton2 (`arm64`)**, 256 MB, 60s timeout, **AWS X-Ray Active Tracing**, structured JSON logs, HTTP 429/503 exponential backoff, **no public URL**. |
+| **Amazon EventBridge Rule** | `devops-agent-jira-integration-InvestigationRule` | Matches `source: ["aws.aidevops"]` and `detail-type: [{"prefix": "Investigation"}]` with 5 retries, 1h max event age, and SQS DLQ fallback. |
+| **Amazon SQS DLQ** | `devops-agent-jira-integration-EventHandler-DLQ` | SSE-SQS encrypted, TLS-enforced Dead-Letter Queue (14-day retention) capturing failed EventBridge or Lambda events so RCA findings are never lost. |
+| **CloudWatch Alarms & SNS** | `Errors`, `Throttles`, `DLQ-Messages` | Automated alerting on Lambda failures, throttling, or DLQ messages (optional SNS email via `AlertEmail`). |
+| **IAM Execution Role** | `devops-agent-jira-integration-ExecutionRole` | Least-privilege permissions scoped to DynamoDB table ARN, Secrets Manager secret ARN, SQS DLQ ARN, X-Ray, and read-only Ops Agent telemetry APIs. |
+| **CloudWatch Log Group** | `/aws/lambda/devops-agent-jira-integration-EventHandler` | 30-day retention structured JSON logs for CloudWatch Logs Insights. |
+
+### AWS Well-Architected Framework Alignment
+- **Security**: Zero public AWS endpoints, KMS-encrypted Secrets Manager, least-privilege read-only Ops Agent IAM actions, TLS-only SQS/SNS policies, and private JSM Internal Notes.
+- **Reliability**: EventBridge retry policy + Lambda async `OnFailure` destination to an SQS Dead-Letter Queue (14-day retention), exponential backoff with jitter for Jira HTTP `429`/`502`/`503`/`504`, 4-layer idempotency guards, DynamoDB PITR, and `DeletionPolicy: Retain`.
+- **Operational Excellence**: CloudFormation + CDK parity, 3 CloudWatch Alarms (Errors, Throttles, DLQ depth) with optional SNS email alerts, AWS X-Ray Active Tracing, and structured JSON logs.
+- **Performance Efficiency**: Pure Python standard-library Lambda (zero external dependencies), warm-container client caching, single-digit ms DynamoDB lookups, and **AWS Graviton2 (`arm64`)**.
+- **Cost Optimization & Sustainability**: 100% event-driven pay-per-use serverless, Graviton2 (`arm64`) energy/cost efficiency, 30-day log retention, and 90-day DynamoDB TTL auto-expiration.
 
 ### Headless / CI-CD Deployment Options
 

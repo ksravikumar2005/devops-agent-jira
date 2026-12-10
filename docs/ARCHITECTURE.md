@@ -17,11 +17,15 @@ This solution operates as a bi-directional, closed-loop incident bridge:
 flowchart LR
     SRC["Non-Jira Alert Sources (CloudWatch, Console, CLI)"] -->|"Triggers Investigation"| DA["AWS Ops Agent Space (Built-In Webhook)"]
     JIRA["Atlassian Jira Cloud"] -->|"Jira Automation (Bearer API Key + Ops Agent JSON)"| DA
-    DA -->|"aws.aidevops Lifecycle Events"| EB["Amazon EventBridge Rule"]
-    EB --> EH["EventHandler Lambda (No Public URL)"]
-    EH <--> DDB["Amazon DynamoDB (State Table)"]
+    DA -->|"aws.aidevops Lifecycle Events"| EB["Amazon EventBridge Rule (Retries + DLQ)"]
+    EB --> EH["EventHandler Lambda (arm64, X-Ray, No Public URL)"]
+    EB -.->|"Delivery Failure"| DLQ["Amazon SQS Dead-Letter Queue (14d)"]
+    EH -.->|"Persistent Failure"| DLQ
+    EH <--> DDB["Amazon DynamoDB (PITR + 90d TTL)"]
     EH <--> SM["AWS Secrets Manager"]
     EH -->|"Create or Link Ticket, Progress Notes, Final RCA"| JIRA
+    EH -.->|"JSON Logs & Metrics"| CW["CloudWatch Alarms & X-Ray"]
+    DLQ -.->|"Queue Depth Metric"| CW
 ```
 
 ### Synergy with Atlassian Remote MCP Server (`https://mcp.atlassian.com/v2/mcp`)
@@ -135,6 +139,7 @@ Billing Mode: `PAY_PER_REQUEST` (On-Demand)
 | `summary` | `String` | Summary title of the investigation. |
 | `createdAt` | `String` | ISO 8601 UTC timestamp of creation. |
 | `updatedAt` | `String` | ISO 8601 UTC timestamp of last update. |
+| `expiresAt` | `Number` | Unix epoch timestamp for DynamoDB TTL automatic expiration (default: 90 days after last update). |
 
 ---
 
@@ -165,11 +170,12 @@ flowchart TD
 
 ---
 
-## 6. Security & Encryption Standards
+## 6. Security, Reliability & AWS Well-Architected Standards
 
 1. **Zero Public AWS Endpoints**: No public Lambda Function URL or API Gateway is deployed. Jira connects directly to AWS Ops Agent's managed Built-In Webhook using Bearer API Key authentication.
-2. **Secrets at Rest**: Stored in AWS Secrets Manager, encrypted with AWS KMS. Secret strings are never printed in CloudWatch logs.
-3. **Secrets in Transit**: Encrypted over HTTPS using TLS 1.3 between Jira Cloud and AWS.
+2. **Least-Privilege IAM**: The Lambda execution role grants only read-only Ops Agent telemetry actions (`GetBacklogTask`, `ListRecommendations`, `ListJournalRecords`, `GetAgentSpace`, `ListAgentSpaces`), scoped DynamoDB table access, scoped Secrets Manager read access, SQS DLQ send access, and X-Ray tracing.
+3. **Secrets & Transport Security**: Credentials are encrypted at rest in AWS Secrets Manager (KMS) and never printed to logs. SQS and SNS resource policies enforce TLS (`aws:SecureTransport: true`), and Jira communication uses HTTPS/TLS 1.3.
 4. **Private JSM Notes**: On Jira Service Management spaces, automated comments set `sd.public.comment` (`internal: true`) so technical AWS telemetry is hidden from external portal customers.
-5. **Data Mapping Table**: DynamoDB is encrypted with AWS-managed keys and has Point-In-Time Recovery (PITR) enabled.
-6. **Execution Permissions**: IAM execution role is strictly scoped to the DynamoDB table ARN, Secrets Manager secret ARN, and AWS Ops Agent read APIs.
+5. **Failure Isolation & Zero Lost Events**: EventBridge target retries (up to 5 attempts, 1h event age), Lambda async retries (2 attempts) with `OnFailure` destination to an encrypted **SQS Dead-Letter Queue** (14-day retention), and bounded exponential backoff with jitter in `jira_client.py` for Jira HTTP `429`/`502`/`503`/`504` responses.
+6. **Observability**: Structured JSON logs (30-day CloudWatch Log Group retention), **AWS X-Ray Active Tracing**, and 3 **CloudWatch Alarms** (Lambda `Errors`, Lambda `Throttles`, and SQS DLQ `ApproximateNumberOfMessagesVisible`) with optional SNS email alerts.
+7. **Data Protection, Efficiency & Sustainability**: DynamoDB runs on-demand with encryption at rest, Point-In-Time Recovery (PITR), `DeletionPolicy: Retain`, and 90-day TTL (`expiresAt`). Lambda runs on **AWS Graviton2 (`arm64`)** with zero external pip dependencies.

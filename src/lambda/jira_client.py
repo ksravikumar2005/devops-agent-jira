@@ -6,6 +6,8 @@ Designed for AWS Lambda runtime without external pip packaging requirements.
 
 import os
 import json
+import time
+import random
 import base64
 import logging
 import urllib.request
@@ -14,6 +16,9 @@ from typing import Dict, Any, Optional, List
 
 logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
+
+RETRYABLE_HTTP_STATUS_CODES = {429, 502, 503, 504}
+MAX_RETRY_AFTER_SECONDS = 15.0
 
 
 class JiraClientError(Exception):
@@ -34,7 +39,10 @@ class JiraClient:
         api_token: str,
         default_project_key: str = "KAN",
         default_issue_type: str = "Task",
-        space_type: str = "kanban"
+        space_type: str = "kanban",
+        max_retries: int = 3,
+        base_backoff_seconds: float = 0.5,
+        max_backoff_seconds: float = 8.0
     ):
         self.base_url = base_url.rstrip("/")
         self.user_email = user_email.strip()
@@ -43,13 +51,28 @@ class JiraClient:
         self.default_issue_type = default_issue_type
         self.space_type = (space_type or "kanban").strip().lower()
         self.is_jsm = self.space_type in ("jsm", "incident", "incident-management", "incident-response")
+        self.max_retries = max(0, int(max_retries))
+        self.base_backoff_seconds = max(0.1, float(base_backoff_seconds))
+        self.max_backoff_seconds = max(self.base_backoff_seconds, float(max_backoff_seconds))
 
         # Base64 encode basic authentication
         credentials = f"{self.user_email}:{self.api_token}"
         self.auth_header = f"Basic {base64.b64encode(credentials.encode('utf-8')).decode('utf-8')}"
 
+    def _compute_retry_delay(self, attempt: int, retry_after_header: Optional[str] = None) -> float:
+        """Compute bounded exponential backoff with full jitter, honoring Retry-After when present."""
+        if retry_after_header:
+            try:
+                parsed = float(str(retry_after_header).strip())
+                if parsed > 0:
+                    return min(parsed, MAX_RETRY_AFTER_SECONDS)
+            except (ValueError, TypeError):
+                pass
+        ceiling = min(self.max_backoff_seconds, self.base_backoff_seconds * (2 ** attempt))
+        return random.uniform(0.1, ceiling)
+
     def _request(self, method: str, endpoint: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Execute an HTTP request against the Jira REST API."""
+        """Execute an HTTP request against the Jira REST API with exponential backoff on transient errors."""
         url = f"{self.base_url}{endpoint}"
         headers = {
             "Authorization": self.auth_header,
@@ -62,24 +85,55 @@ class JiraClient:
         if payload is not None:
             data_bytes = json.dumps(payload).encode("utf-8")
 
-        req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
+        for attempt in range(self.max_retries + 1):
+            req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    body = resp.read().decode("utf-8")
+                    if not body:
+                        return {}
+                    return json.loads(body)
+            except urllib.error.HTTPError as e:
+                err_body = e.read().decode("utf-8") if e.fp else ""
+                if e.code in RETRYABLE_HTTP_STATUS_CODES and attempt < self.max_retries:
+                    retry_after = e.headers.get("Retry-After") if e.headers else None
+                    delay = self._compute_retry_delay(attempt, retry_after)
+                    logger.warning(
+                        f"Transient Jira API HTTP {e.code} on {method} {endpoint}; retrying in {delay:.2f}s "
+                        f"(attempt {attempt + 1}/{self.max_retries}).",
+                        extra={"fields": {"httpMethod": method, "endpoint": endpoint, "statusCode": e.code, "attempt": attempt + 1}}
+                    )
+                    time.sleep(delay)
+                    continue
+                logger.error(
+                    f"Jira API HTTPError {e.code} on {method} {url}: {err_body}",
+                    extra={"fields": {"httpMethod": method, "endpoint": endpoint, "statusCode": e.code}}
+                )
+                raise JiraClientError(f"Jira API Error [{e.code}]: {err_body}", status_code=e.code, response_body=err_body)
+            except (urllib.error.URLError, TimeoutError) as e:
+                reason = getattr(e, "reason", str(e))
+                if attempt < self.max_retries:
+                    delay = self._compute_retry_delay(attempt)
+                    logger.warning(
+                        f"Transient Jira API network error on {method} {endpoint}: {reason}; retrying in {delay:.2f}s "
+                        f"(attempt {attempt + 1}/{self.max_retries}).",
+                        extra={"fields": {"httpMethod": method, "endpoint": endpoint, "attempt": attempt + 1}}
+                    )
+                    time.sleep(delay)
+                    continue
+                logger.error(
+                    f"Jira API URLError on {method} {url}: {reason}",
+                    extra={"fields": {"httpMethod": method, "endpoint": endpoint}}
+                )
+                raise JiraClientError(f"Jira Network Error: {reason}")
+            except Exception as e:
+                logger.error(
+                    f"Unexpected error calling Jira API {url}: {str(e)}",
+                    extra={"fields": {"httpMethod": method, "endpoint": endpoint}}
+                )
+                raise JiraClientError(f"Unexpected Error: {str(e)}")
 
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                body = resp.read().decode("utf-8")
-                if not body:
-                    return {}
-                return json.loads(body)
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8") if e.fp else ""
-            logger.error(f"Jira API HTTPError {e.code} on {method} {url}: {err_body}")
-            raise JiraClientError(f"Jira API Error [{e.code}]: {err_body}", status_code=e.code, response_body=err_body)
-        except urllib.error.URLError as e:
-            logger.error(f"Jira API URLError on {method} {url}: {e.reason}")
-            raise JiraClientError(f"Jira Network Error: {e.reason}")
-        except Exception as e:
-            logger.error(f"Unexpected error calling Jira API {url}: {str(e)}")
-            raise JiraClientError(f"Unexpected Error: {str(e)}")
+        raise JiraClientError(f"Jira API retries exhausted for {method} {endpoint}")
 
     def test_connection(self) -> Dict[str, Any]:
         """Test authentication and connectivity against Jira Cloud."""
