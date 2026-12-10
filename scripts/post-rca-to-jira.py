@@ -72,7 +72,7 @@ def main():
         print(f"  Looking up Jira Issue Key in DynamoDB table '{args.table_name}'...")
         issue_key = get_mapped_issue_key(args.table_name, args.task_id, args.region)
         if issue_key:
-            print(f"  ✓ Found mapped Jira Issue: {issue_key}")
+            print(f"  [OK] Found mapped Jira Issue: {issue_key}")
         else:
             # Fallback scan for recent issue
             print("  Could not find task mapping in DynamoDB. Checking recent tasks...")
@@ -126,7 +126,7 @@ def main():
             if rspec:
                 line += f"\nRemediation Steps: {rspec}"
             recommendations.append(line)
-            print(f"  ✓ Found Recommendation: {rtitle}")
+            print(f"  [OK] Found Recommendation: {rtitle}")
     except Exception as e:
         print(f"  Warning: list_recommendations error: {e}")
 
@@ -151,8 +151,8 @@ def main():
                         if not root_cause or len(text) > len(str(root_cause)):
                             root_cause = text
                     if len(text) > 30 and not any(text in f for f in journal_findings):
-                        journal_findings.append(f"• [{rtype}] {text[:500]}")
-            print(f"  ✓ Processed {len(j_resp.get('records', []))} journal records.")
+                        journal_findings.append(f"[{rtype}] {text[:500]}")
+            print(f"  [OK] Processed {len(j_resp.get('records', []))} journal records.")
         except Exception as e:
             print(f"  Warning: list_journal_records error: {e}")
 

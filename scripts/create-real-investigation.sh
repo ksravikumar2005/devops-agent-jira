@@ -77,7 +77,7 @@ TASK_OUTPUT=$(aws devops-agent create-backlog-task \
 TASK_ID=$(echo "$TASK_OUTPUT" | jq -r '.taskId // .task.taskId // empty' 2>/dev/null || echo "")
 
 if [ -n "$TASK_ID" ]; then
-    echo -e "\n  ${GREEN}✓ Real DevOps Agent Investigation Task Created!${NC}"
+    echo -e "\n  ${GREEN}[OK] Real DevOps Agent Investigation Task Created!${NC}"
     echo -e "  DevOps Task ID: ${BOLD}${TASK_ID}${NC}"
     echo -e "\n  ${CYAN}What is happening right now in AWS:${NC}"
     echo -e "  1. AWS DevOps Agent has autonomously started analyzing your AWS infrastructure."

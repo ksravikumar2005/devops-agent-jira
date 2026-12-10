@@ -14,31 +14,31 @@ Based on the official AWS DevOps Architecture:
 
 ---
 
-## 🌟 Core Capabilities: Bi-Directional Closed-Loop Integration
+## Core Capabilities: Bi-Directional Closed-Loop Integration
 
 This solution provides a complete, production-ready, bi-directional integration between **Atlassian Jira Cloud** and **AWS DevOps Agent**:
 
-### 1. Inbound Investigation Trigger (Jira ➡️ AWS DevOps Agent)
+### 1. Inbound Investigation Trigger (Jira -> AWS DevOps Agent)
 Choose between **two supported inbound options** when you deploy:
 
 | Comparison | Option 1: AWS DevOps Agent Built-In Webhook + Jira Automation *(Recommended)* | Option 2: Lambda Webhook Receiver + Jira System Webhook |
 | :--- | :--- | :--- |
-| **Inbound AWS infrastructure** | **None** — no public Lambda URL is created | Public Lambda Function URL protected by a shared secret token |
+| **Inbound AWS infrastructure** | **None** (no public Lambda URL is created) | Public Lambda Function URL protected by a shared secret token |
 | **Authentication** | Native AWS DevOps Agent API Key (`Authorization: Bearer ...`) | 32-character shared secret token in URL query string (`?token=...`) |
 | **Jira setup** | **Jira Automation** ("Send web request") | **Jira System Webhooks** (`Settings > System > Webhooks`) |
 | **Delivery troubleshooting** | Built-in **Jira Automation Audit Log** showing every request and HTTP response | CloudWatch Logs on `WebhookReceiver` Lambda |
 | **Supported triggers** | Issue created/updated, labels, issue types, priority, or comments via Automation rules | `/investigate` comments, labels (`aws-devops-agent`), `Incident` issue types, or `Highest`/`Critical` priority |
-| **Duplicate ticket prevention** | Outbound `EventHandler` links `incidentId` / `[Jira KAN-X]` back to the original ticket automatically | Pre-registered `taskId ↔ KAN-X` mapping in DynamoDB |
+| **Duplicate ticket prevention** | Outbound `EventHandler` links `incidentId` / `[Jira KAN-X]` back to the original ticket automatically | Pre-registered `taskId <-> KAN-X` mapping in DynamoDB |
 
 * **Instant Tracking & Updates**: In both options, AWS DevOps Agent posts a confirmation comment on the original Jira ticket with the **Task ID** and AWS Console link, then posts progress updates and the final Root Cause Analysis (RCA) back onto that same ticket.
 
-### 2. Outbound Ticket Creation & Updates (AWS DevOps Agent ➡️ Jira)
-* **Automated Ticket Creation from Non-Jira Sources**: Whenever a new investigation begins in AWS DevOps Agent—triggered by **any non-Jira source** (such as Amazon CloudWatch alarms, AWS Console, AWS CLI, automated EventBridge rules, or third-party monitoring)—the integration automatically creates a corresponding Jira ticket in your target project (`KAN`).
-* **Continuous Diagnostic & RCA Updates**: As the agent investigates your infrastructure, it streams diagnostic step updates directly into the Jira ticket comments. When the analysis concludes, it automatically appends the complete **Root Cause Analysis (RCA)**, affected AWS resource ARNs, and recommended remediation actions, and applies the `rca-completed` label!
+### 2. Outbound Ticket Creation & Updates (AWS DevOps Agent -> Jira)
+* **Automated Ticket Creation from Non-Jira Sources**: Whenever a new investigation begins in AWS DevOps Agent from **any non-Jira source** (such as Amazon CloudWatch alarms, AWS Console, AWS CLI, automated EventBridge rules, or third-party monitoring), the integration automatically creates a corresponding Jira ticket in your target project (`KAN`).
+* **Continuous Diagnostic & RCA Updates**: As the agent investigates your infrastructure, it streams diagnostic step updates directly into the Jira ticket comments. When the analysis concludes, it automatically appends the complete **Root Cause Analysis (RCA)**, affected AWS resource ARNs, and recommended remediation actions, and applies the `rca-completed` label.
 
 ---
 
-## 🗺️ Complete End-to-End Implementation Sequence
+## Complete End-to-End Implementation Sequence
 
 Follow this complete step-by-step sequence to go from zero to a live, bi-directional production integration:
 
@@ -56,11 +56,11 @@ flowchart LR
 | **2** | **Set Up AWS DevOps Agent** | Create or locate your Agent Space in the AWS Console (`us-east-1`), noting either your Space Name or Space ID. |
 | **3** | **Deploy via AWS CloudShell** | Clone this repository in CloudShell and run `bash cloudshell-setup.sh`. Choose **Option 1** (DevOps Agent built-in webhook) or **Option 2** (Lambda Webhook Receiver). |
 | **4** | **Connect Jira Inbound Trigger** | **Option 1**: Create a Jira Automation rule pointing to your AWS DevOps Agent Space Webhook.<br/>**Option 2**: Paste the Secured Lambda Webhook URL (`?token=...`) into Jira **Settings > System > Webhooks**. |
-| **5** | **Verify & Test Bi-Directional Flow** | Run Scenario 1 (DevOps Agent ➔ Jira) and Scenario 2 (Jira ➔ DevOps Agent) to confirm ticket creation, status updates, and RCA comments. |
+| **5** | **Verify & Test Bi-Directional Flow** | Run Scenario 1 (DevOps Agent -> Jira) and Scenario 2 (Jira -> DevOps Agent) to confirm ticket creation, status updates, and RCA comments. |
 
 ---
 
-## 🔍 Verifying Your Jira API Key (Pre-Flight Check)
+## Verifying Your Jira API Key (Pre-Flight Check)
 
 Before running the deployment, verify your Jira Cloud URL, user email, and API token directly from AWS CloudShell or your local terminal:
 
@@ -83,7 +83,7 @@ curl -s -i -u "YOUR_EMAIL:YOUR_API_TOKEN" \
 
 ---
 
-## 🚀 1-Line Quickstart (AWS CloudShell)
+## 1-Line Quickstart (AWS CloudShell)
 
 Open **[AWS CloudShell](https://console.aws.amazon.com/cloudshell/)** in the region where your AWS DevOps Agent Space is located and paste:
 
@@ -104,7 +104,7 @@ The interactive wizard will:
 
 ---
 
-## 📐 Architecture Overview
+## Architecture Overview
 
 ```mermaid
 sequenceDiagram
@@ -150,39 +150,39 @@ sequenceDiagram
 | **Security Layer** | **AWS Secrets Manager** | Encrypts Jira Base URL, Admin Email, API Token, and project keys with KMS. |
 | **Bi-directional Inbound Trigger** | **Option 1**: AWS DevOps Agent Built-In Webhook<br/>**Option 2**: Lambda Function URL (`WebhookReceiver`) | Lets Jira trigger investigations via **Jira Automation** (Option 1, no public Lambda URL) or **Jira System Webhooks** (Option 2, supports `/investigate` comments). |
 
-### 🛡️ Idempotency & Duplicate Prevention Architecture
+### Idempotency & Duplicate Prevention Architecture
 
 To prevent duplicate tickets, redundant comments, or infinite loops, the architecture enforces **five layers of idempotency guards** backed by Amazon DynamoDB:
 
 1. **Outbound Event Deduplication**: When EventBridge delivers `Investigation Created`, Lambda checks DynamoDB for `taskId`. If a record already exists (for example, from an EventBridge retry), Lambda exits without calling Jira.
 2. **Duplicate RCA Protection**: When `Investigation Completed` arrives, Lambda checks if DynamoDB status is already `COMPLETED`. If so, it skips posting duplicate RCA comments.
-3. **Native Webhook Correlation (Option 1)**: When Jira Automation calls AWS DevOps Agent's built-in webhook directly with `incidentId: "{{issue.key}}"`, the outbound `EventHandler` detects the existing Jira key, confirms it exists in Jira, links `taskId ↔ KAN-X` in DynamoDB, and comments on that ticket instead of opening a duplicate.
+3. **Native Webhook Correlation (Option 1)**: When Jira Automation calls AWS DevOps Agent's built-in webhook directly with `incidentId: "{{issue.key}}"`, the outbound `EventHandler` detects the existing Jira key, confirms it exists in Jira, links `taskId <-> KAN-X` in DynamoDB, and comments on that ticket instead of opening a duplicate.
 4. **Inbound Jira Update Deduplication (Option 2)**: When an engineer performs routine edits on a Jira ticket (changing assignees, modifying descriptions, or moving cards on a board), `WebhookReceiver` checks DynamoDB for an active investigation (`JIRA#{issue_key}`) and ignores routine edits without spawning duplicate tasks.
-5. **Echo Loop Prevention (Option 2)**: When `WebhookReceiver` starts a task from Jira, it writes `taskId ↔ issue_key` into DynamoDB before EventBridge fires `Investigation Created`, so `EventHandler` skips creating a second ticket.
+5. **Echo Loop Prevention (Option 2)**: When `WebhookReceiver` starts a task from Jira, it writes `taskId <-> issue_key` into DynamoDB before EventBridge fires `Investigation Created`, so `EventHandler` skips creating a second ticket.
 
 ---
 
-## 📦 What's Getting Deployed
+## What's Getting Deployed
 
 When you deploy this integration, the setup script provisions the following infrastructure in your AWS account and establishes the Jira Cloud bridge:
 
 ```text
-OPTION 1 (Built-In DevOps Agent Webhook — No Public Lambda URL):
-[Atlassian Jira Cloud] ──(Jira Automation + Bearer API Key)──► [AWS DevOps Agent Space]
-          ▲                                                               │
-          │ (Updates, Ack & Final RCA on same ticket)                     ▼ aws.aidevops
-          └────────── [EventHandler Lambda] ◄─── [Amazon EventBridge Rule]
-                          │           │
-                          ▼           ▼
+OPTION 1 (Built-In DevOps Agent Webhook - No Public Lambda URL):
+[Atlassian Jira Cloud] --(Jira Automation + Bearer API Key)--> [AWS DevOps Agent Space]
+          ^                                                               |
+          | (Updates, Ack & Final RCA on same ticket)                     v aws.aidevops
+          +---------- [EventHandler Lambda] <--- [Amazon EventBridge Rule]
+                          |           |
+                          v           v
               [Amazon DynamoDB]  [AWS Secrets Manager]
 
-OPTION 2 (Lambda Webhook Receiver — Supports Jira System Webhooks & /investigate):
-[Atlassian Jira Cloud] ──(Jira System Webhook + ?token=...)──► [WebhookReceiver Lambda URL]
-          ▲                                                               │ create-backlog-task
-          │ (Issues, Comments & RCA)                                      ▼
-          └────────── [EventHandler Lambda] ◄─── [EventBridge] ◄── [AWS DevOps Agent Space]
-                          │           │
-                          ▼           ▼
+OPTION 2 (Lambda Webhook Receiver - Supports Jira System Webhooks & /investigate):
+[Atlassian Jira Cloud] --(Jira System Webhook + ?token=...)--> [WebhookReceiver Lambda URL]
+          ^                                                               | create-backlog-task
+          | (Issues, Comments & RCA)                                      v
+          +---------- [EventHandler Lambda] <--- [EventBridge] <-- [AWS DevOps Agent Space]
+                          |           |
+                          v           v
               [Amazon DynamoDB]  [AWS Secrets Manager]
 ```
 
@@ -209,7 +209,7 @@ OPTION 2 (Lambda Webhook Receiver — Supports Jira System Webhooks & /investiga
 
 ---
 
-## 📋 Minimum Requirements
+## Minimum Requirements
 
 Before deploying this integration, ensure your environment meets the following baseline requirements:
 
@@ -219,7 +219,7 @@ Before deploying this integration, ensure your environment meets the following b
 | **AWS Account** | Standard / Organizations Member | Access to the AWS Management Console and CloudShell. |
 | **Target Region** | `us-east-1` (or supported region) | Region where your AWS DevOps Agent Space is active. |
 | **AWS DevOps Agent** | Active Agent Space | Configured Agent Space (`aspc-xxxx`) in your target AWS account. |
-| **IAM Permissions** | Administrator or Custom Policy | Deployment requires permissions to provision:<br>• `cloudformation:*`<br>• `lambda:*` (including Function URLs)<br>• `dynamodb:*`<br>• `events:*` (EventBridge Rules & Bus PutEvents)<br>• `secretsmanager:*`<br>• `iam:CreateRole`, `iam:PutRolePolicy`, `iam:PassRole` |
+| **IAM Permissions** | Administrator or Custom Policy | Deployment requires permissions to provision:<br>- `cloudformation:*`<br>- `lambda:*` (including Function URLs)<br>- `dynamodb:*`<br>- `events:*` (EventBridge Rules & Bus PutEvents)<br>- `secretsmanager:*`<br>- `iam:CreateRole`, `iam:PutRolePolicy`, `iam:PassRole` |
 | **Shell Environment** | **AWS CloudShell** *(Recommended)* | Native CloudShell comes pre-configured with AWS CLI v2, `jq`, `zip`, Python 3, and authenticated session credentials. |
 
 ### 2. Atlassian Jira Cloud
@@ -240,7 +240,7 @@ If deploying from your local workstation instead of AWS CloudShell:
 
 ---
 
-## 🛠️ Step-by-Step Implementation Guide
+## Step-by-Step Implementation Guide
 
 Follow the five sequenced steps below to configure, deploy, secure, and verify the integration:
 
@@ -258,12 +258,12 @@ Follow the five sequenced steps below to configure, deploy, secure, and verify t
 
 2. **Choose Your Jira Space Template** *(selectable during deployment)*:
 
-   | Feature | Space Option 1: Jira Software — **Kanban** | Space Option 2: Jira Service Management — **Incident response** |
+   | Feature | Space Option 1: Jira Software (**Kanban**) | Space Option 2: Jira Service Management (**Incident response**) |
    | :--- | :--- | :--- |
    | **Best for** | Fastest setup on standard Jira Software | Dedicated SRE / ITSM incident management |
    | **Work item type** | `Task` or `Bug` | `[System] Incident` or `Incident` *(auto-resolved)* |
-   | **AI comment visibility** | Standard comments | Private **Internal notes** (`sd.public.comment`) — hidden from external portal customers |
-   | **Workflow transitions** | `To Do` → `In Progress` | `Open` → `Investigating` / `Work in progress` *(human responders handle `Resolved`)* |
+   | **AI comment visibility** | Standard comments | Private **Internal notes** (`sd.public.comment`), hidden from external portal customers |
+   | **Workflow transitions** | `To Do` -> `In Progress` | `Open` -> `Investigating` / `Work in progress` *(human responders handle `Resolved`)* |
    | **How tickets trigger AWS** | `aws-devops-agent` label or `/investigate` comment | Any new `[System] Incident` / `Incident` *(no manual labels required)* |
    | **Deploy flag / env var** | `--jira-space kanban` (`JIRA_SPACE_TYPE=kanban`) | `--jira-space jsm` (`JIRA_SPACE_TYPE=jsm`) |
 
@@ -375,11 +375,11 @@ Follow the five sequenced steps below to configure, deploy, secure, and verify t
    - **Target Region**: Confirm `us-east-1`.
    - **Agent Space**: Enter your Space Name or Space ID (e.g. `jira-integration`).
    - **Inbound Trigger Option**:
-     - Choose **`1`** for **Option 1: AWS DevOps Agent Built-In Webhook + Jira Automation** *(Recommended — no public Lambda URL created)*.
+     - Choose **`1`** for **Option 1: AWS DevOps Agent Built-In Webhook + Jira Automation** *(Recommended, no public Lambda URL created)*.
      - Choose **`2`** for **Option 2: Lambda Webhook Receiver + Jira System Webhook** *(supports `/investigate` comments and Jira System Webhooks)*.
    - **Jira Space Template**:
-     - Choose **`1`** for **Jira Software — Kanban** *(defaults to `Task`/`Bug` and standard comments)*.
-     - Choose **`2`** for **Jira Service Management — Incident response** *(defaults to `[System] Incident` / `Incident` and private internal responder notes)*.
+     - Choose **`1`** for **Jira Software (Kanban)** *(defaults to `Task`/`Bug` and standard comments)*.
+     - Choose **`2`** for **Jira Service Management (Incident response)** *(defaults to `[System] Incident` / `Incident` and private internal responder notes)*.
    - **Jira Base URL**: Enter `https://mycompany.atlassian.net` (trailing slashes are sanitized automatically).
      > <p align="center">
      >   <img src="docs/images/jira-base-url-address-bar.png" alt="Copy Jira Base URL from Address Bar" width="650" />
@@ -443,10 +443,10 @@ This option connects Jira directly to your AWS DevOps Agent Space using native B
 5. Copy both the **Webhook URL** and the generated **API Key** immediately.
 
 ##### 4B. Create a Jira Automation Rule ("Send web request")
-1. In Jira, open your project (`KAN` or `INC`) and go to **Project settings** > **Automation** *(or **Settings ⚙️ > System > Global automation**)*, then click **Create rule**.
-2. **Trigger**: Select **Work item created** *(or **Issue created**)* — you can also add a second rule for **Issue commented** (when comment contains `/investigate`).
+1. In Jira, open your project (`KAN` or `INC`) and go to **Project settings** > **Automation** *(or **Settings > System > Global automation**)*, then click **Create rule**.
+2. **Trigger**: Select **Work item created** *(or **Issue created**)*. You can also add a second rule for **Issue commented** (when comment contains `/investigate`).
 3. **Condition** *(choose based on your Jira Space Template)*:
-   - **If using Jira Service Management (`Incident response`)**: `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)* — **no manual labels needed!**
+   - **If using Jira Service Management (`Incident response`)**: `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)*, with **no manual labels needed**.
    - **If using Jira Software (`Kanban`)**: `Labels` **contains any of** `aws-devops-agent`, `incident`, `alert`.
    - *(Optional for both)* Add `Labels` **does not contain** `automated-investigation` so tickets opened *by* AWS DevOps Agent do not re-trigger the automation rule.
 4. **Action**: Click **Add an action** and choose **Send web request**:
@@ -478,7 +478,7 @@ This option connects Jira directly to your AWS DevOps Agent Space using native B
 6. **Built-in Troubleshooting**: Whenever a ticket is created, click **Audit log** inside Jira Automation to see the exact HTTP status (`200 OK`) and response returned by AWS DevOps Agent!
 
 > [!NOTE]
-> **Automatic Ticket Correlation (Zero Duplicates)**: Because `incidentId` and `title` include `{{issue.key}}`, when AWS DevOps Agent emits `Investigation Created` and `Investigation Completed` to EventBridge, our `EventHandler` Lambda automatically links the investigation back to that exact Jira ticket and posts progress updates and the final Root Cause Analysis (RCA) directly onto it—without creating a duplicate ticket!
+> **Automatic Ticket Correlation (Zero Duplicates)**: Because `incidentId` and `title` include `{{issue.key}}`, when AWS DevOps Agent emits `Investigation Created` and `Investigation Completed` to EventBridge, our `EventHandler` Lambda automatically links the investigation back to that exact Jira ticket and posts progress updates and the final Root Cause Analysis (RCA) directly onto it without creating a duplicate ticket.
 
 ---
 
@@ -508,7 +508,7 @@ Use this option if you prefer standard Jira System Webhooks and want built-in `/
    </p>
 
 2. In Atlassian Jira Cloud:
-   - Click the gear icon (**Settings ⚙️**) in the top right header.
+   - Click the gear icon (**Settings**) in the top right header.
    - Navigate to **System > Webhooks** (under *Advanced* in the left sidebar).
    - Click **+ Create a Webhook** (top right).
    - Configure:
@@ -538,7 +538,7 @@ Use this option if you prefer standard Jira System Webhooks and want built-in `/
 
 Verify both directions of the incident management lifecycle:
 
-#### Scenario 1: Outbound Flow (AWS DevOps Agent ➡️ Jira)
+#### Scenario 1: Outbound Flow (AWS DevOps Agent -> Jira)
 Trigger a real autonomous investigation from CloudShell using the official AWS CLI:
 ```bash
 bash scripts/create-real-investigation.sh \
@@ -557,7 +557,7 @@ You can view the active investigation in your **AWS DevOps Agent Incident Respon
   2. Diagnostic journal updates stream into ticket comments.
   3. When complete, the full **Root Cause Analysis (RCA)**, affected resources, and remediation action items are posted directly into the Jira ticket comments, and the label `rca-completed` is applied!
 
-#### Scenario 2: Inbound Flow (Jira ➡️ AWS DevOps Agent)
+#### Scenario 2: Inbound Flow (Jira -> AWS DevOps Agent)
 Test triggering DevOps Agent from Jira:
 * **If using Option 1 (AWS DevOps Agent Built-In Webhook + Jira Automation)**:
   1. Create a new ticket in project `KAN` with label `aws-devops-agent` (or issue type `Incident`).
@@ -570,7 +570,7 @@ Test triggering DevOps Agent from Jira:
 
 ---
 
-## 🧹 Teardown & Cleanup Options
+## Teardown & Cleanup Options
 
 When you need to remove the integration and delete all provisioned AWS resources:
 
@@ -612,7 +612,7 @@ If deploying via CI/CD or AWS CloudFormation Console:
    # Package Lambda code
    cd src/lambda && zip -r /tmp/lambda.zip ./*.py && cd ../..
 
-   # Option 1 (Recommended — DevOps Agent Built-In Webhook, no public Lambda URL):
+   # Option 1 (Recommended: DevOps Agent Built-In Webhook, no public Lambda URL):
    DEPLOY_WEBHOOK_RECEIVER="false"
    # Option 2 (Lambda Webhook Receiver + Jira System Webhooks):
    # DEPLOY_WEBHOOK_RECEIVER="true"
@@ -665,15 +665,15 @@ npx cdk deploy \
 
 ---
 
-## 📊 Useful Jira Filters, Queues & Dashboards (JQL)
+## Useful Jira Filters, Queues & Dashboards (JQL)
 
 Monitor and triage AWS DevOps Agent investigations using these JQL queries:
 
-* **For Jira Software (Kanban — e.g. project `KAN`)**:
+* **For Jira Software (Kanban, e.g. project `KAN`)**:
   ```jql
   project = "KAN" AND labels = "aws-devops-agent" AND statusCategory != Done ORDER BY created DESC
   ```
-* **For Jira Service Management (Incident response — e.g. project `INC`)**:
+* **For Jira Service Management (Incident response, e.g. project `INC`)**:
   ```jql
   project = "INC" AND issuetype in ("[System] Incident", "Incident") AND statusCategory != Done ORDER BY priority DESC, created DESC
   ```
@@ -688,7 +688,7 @@ Monitor and triage AWS DevOps Agent investigations using these JQL queries:
 
 ---
 
-## 🧪 Synthetic & Direct Testing Utilities
+## Synthetic & Direct Testing Utilities
 
 In addition to live AWS investigations (Step 5), the repository includes automated simulation scripts to test webhook handling and EventBridge event ingestion:
 
@@ -714,52 +714,52 @@ python3 scripts/simulate-investigation.py --region us-east-1 --space-id 3f1e5f09
 
 ---
 
-## 📁 Repository Structure
+## Repository Structure
 
 ```text
 devops-agent-jira/
-├── README.md                      # Complete overview and quickstart guide
-├── cloudshell-setup.sh            # 1-line CloudShell entrypoint script
-├── setup-jira-integration.sh      # Interactive, validated bash setup wizard
-├── template.yaml                  # AWS CloudFormation deployment template
-├── .env.example                   # Environment configuration template
-├── .gitignore                     # Standard Git ignore rules
-├── LICENSE                        # MIT License
-│
-├── docs/                          # Detailed operational documentation
-│   ├── ARCHITECTURE.md            # Technical architecture, schemas & data models
-│   ├── INSTALL.md                 # Detailed step-by-step setup guide
-│   └── JIRA_CONFIGURATION.md      # Jira issue types, fields & webhook guides
-│
-├── src/
-│   └── lambda/                    # Production serverless source code (Python 3.12)
-│       ├── event_handler.py       # Main EventBridge consumer & router
-│       ├── jira_client.py         # Zero-dependency Jira Cloud REST API v3 client (ADF)
-│       ├── webhook_receiver.py    # Inbound Jira webhook listener
-│       └── requirements.txt       # Python runtime dependencies
-│
-├── cdk/                           # AWS CDK TypeScript alternative deployment
-│   ├── bin/cdk.ts                 # CDK entry point
-│   ├── lib/devops-agent-jira-stack.ts  # CDK Stack definition
-│   ├── package.json               # Node.js dependencies
-│   ├── tsconfig.json              # TypeScript configuration
-│   └── cdk.json                   # CDK toolkit configuration
-│
-├── events/                        # Sample EventBridge test payloads
-│   ├── sample-investigation-created.json
-│   ├── sample-investigation-in-progress.json
-│   ├── sample-investigation-completed.json
-│   └── sample-investigation-failed.json
-│
-└── scripts/                       # Operational & testing utilities
-    ├── test-integration.sh        # End-to-end EventBridge test emitter
-    ├── simulate-investigation.py  # Python simulation & verification utility
-    └── cleanup.sh                 # Safe teardown & resource removal script
+|-- README.md                      # Complete overview and quickstart guide
+|-- cloudshell-setup.sh            # 1-line CloudShell entrypoint script
+|-- setup-jira-integration.sh      # Interactive, validated bash setup wizard
+|-- template.yaml                  # AWS CloudFormation deployment template
+|-- .env.example                   # Environment configuration template
+|-- .gitignore                     # Standard Git ignore rules
+|-- LICENSE                        # MIT License
+|
+|-- docs/                          # Detailed operational documentation
+|   |-- ARCHITECTURE.md            # Technical architecture, schemas & data models
+|   |-- INSTALL.md                 # Detailed step-by-step setup guide
+|   `-- JIRA_CONFIGURATION.md      # Jira issue types, fields & webhook guides
+|
+|-- src/
+|   `-- lambda/                    # Production serverless source code (Python 3.12)
+|       |-- event_handler.py       # Main EventBridge consumer & router
+|       |-- jira_client.py         # Zero-dependency Jira Cloud REST API v3 client (ADF)
+|       |-- webhook_receiver.py    # Inbound Jira webhook listener
+|       `-- requirements.txt       # Python runtime dependencies
+|
+|-- cdk/                           # AWS CDK TypeScript alternative deployment
+|   |-- bin/cdk.ts                 # CDK entry point
+|   |-- lib/devops-agent-jira-stack.ts  # CDK Stack definition
+|   |-- package.json               # Node.js dependencies
+|   |-- tsconfig.json              # TypeScript configuration
+|   `-- cdk.json                   # CDK toolkit configuration
+|
+|-- events/                        # Sample EventBridge test payloads
+|   |-- sample-investigation-created.json
+|   |-- sample-investigation-in-progress.json
+|   |-- sample-investigation-completed.json
+|   `-- sample-investigation-failed.json
+|
+`-- scripts/                       # Operational & testing utilities
+    |-- test-integration.sh        # End-to-end EventBridge test emitter
+    |-- simulate-investigation.py  # Python simulation & verification utility
+    `-- cleanup.sh                 # Safe teardown & resource removal script
 ```
 
 ---
 
-## 🛡️ Security & Compliance
+## Security & Compliance
 
 - **No Hardcoded Credentials**: API tokens, base URLs, and emails are strictly stored in AWS Secrets Manager and retrieved dynamically at runtime.
 - **Least Privilege IAM**: The Lambda execution role has targeted policies restricted to the designated Secrets Manager secret, DynamoDB table ARN, and EventBridge buses.
@@ -767,12 +767,12 @@ devops-agent-jira/
 
 ---
 
-## 🤝 Contributing
+## Contributing
 
 Contributions, feature requests, and issue reports are welcome! Please open an issue or pull request to [https://github.com/ksravikumar2005/devops-agent-jira](https://github.com/ksravikumar2005/devops-agent-jira).
 
 ---
 
-## 📄 License
+## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.

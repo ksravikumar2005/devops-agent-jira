@@ -86,7 +86,7 @@ if [ -n "$VALID_TYPES" ]; then
     if ! echo "$VALID_TYPES" | grep -iq "\b${JIRA_ISSUE_TYPE}\b"; then
         FIRST_VALID=$(echo "$VALID_TYPES" | awk '{print $1}')
         echo -e "  ${YELLOW}Notice: Issue type '${JIRA_ISSUE_TYPE}' is not in project ${JIRA_PROJECT}.${NC}"
-        echo -e "  ${GREEN}✓ Auto-switching issue type to: ${FIRST_VALID:-Task}${NC}"
+        echo -e "  ${GREEN}[OK] Auto-switching issue type to: ${FIRST_VALID:-Task}${NC}"
         JIRA_ISSUE_TYPE="${FIRST_VALID:-Task}"
     fi
 fi

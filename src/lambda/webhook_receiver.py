@@ -172,7 +172,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 "headers": {"Content-Type": "application/json"},
                 "body": json.dumps({"error": "Forbidden: Invalid or missing webhook secret token."})
             }
-        logger.info("✓ Webhook shared secret token successfully authenticated.")
+        logger.info("Webhook shared secret token successfully authenticated.")
 
     body_str = event.get("body", "{}")
     if event.get("isBase64Encoded", False):

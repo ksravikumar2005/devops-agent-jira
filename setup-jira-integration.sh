@@ -115,17 +115,17 @@ run_cleanup() {
     aws cloudformation delete-stack --stack-name "$STACK_NAME" --region "$TARGET_REGION"
     echo -e "  Waiting for stack deletion to complete..."
     aws cloudformation wait stack-delete-complete --stack-name "$STACK_NAME" --region "$TARGET_REGION" 2>/dev/null || true
-    echo -e "  ${GREEN}✓ CloudFormation stack removed.${NC}"
+    echo -e "  ${GREEN}[OK] CloudFormation stack removed.${NC}"
 
     echo -e "  [2/3] Deleting Secrets Manager Secret: ${SECRET_NAME}..."
     aws secretsmanager delete-secret --secret-id "$SECRET_NAME" --force-delete-without-recovery --region "$TARGET_REGION" 2>/dev/null || true
-    echo -e "  ${GREEN}✓ Secret removed.${NC}"
+    echo -e "  ${GREEN}[OK] Secret removed.${NC}"
 
     echo -e "  [3/3] Deleting DynamoDB Table: ${TABLE_NAME}..."
     aws dynamodb delete-table --table-name "$TABLE_NAME" --region "$TARGET_REGION" 2>/dev/null || true
-    echo -e "  ${GREEN}✓ DynamoDB table removed.${NC}"
+    echo -e "  ${GREEN}[OK] DynamoDB table removed.${NC}"
 
-    echo -e "\n${GREEN}✓ Cleanup complete! All integration resources have been deleted.${NC}\n"
+    echo -e "\n${GREEN}[OK] Cleanup complete! All integration resources have been deleted.${NC}\n"
     exit 0
 }
 
@@ -225,7 +225,7 @@ USER_SPACE_INPUT="${AGENT_SPACE_ID:-${AGENT_SPACE_NAME:-}}"
 
 if [ "$NUM_SPACES" -gt 0 ] 2>/dev/null; then
     echo -e "  Found active DevOps Agent Space(s) in ${TARGET_REGION}:"
-    echo "$SPACES_JSON" | jq -r '.agentSpaces[] | "    • \(.name)  (ID: \(.agentSpaceId))"'
+    echo "$SPACES_JSON" | jq -r '.agentSpaces[] | "    - \(.name)  (ID: \(.agentSpaceId))"'
 fi
 
 if [ "$NON_INTERACTIVE" = true ]; then
@@ -243,14 +243,14 @@ else
         read -rp "Enter Agent Space Name or Space ID [${DEFAULT_DISPLAY}]: " INPUT_SPACE
         CHOSEN_SPACE="${INPUT_SPACE:-$DEFAULT_DISPLAY}"
         AGENT_SPACE_ID=$(resolve_space_id "$CHOSEN_SPACE")
-        echo -e "  ${GREEN}✓ Using DevOps Agent Space ID: ${BOLD}${AGENT_SPACE_ID}${NC}"
+        echo -e "  ${GREEN}[OK] Using DevOps Agent Space ID: ${BOLD}${AGENT_SPACE_ID}${NC}"
     else
         DEFAULT_SPACE="${USER_SPACE_INPUT:-3f1e5f09-659d-4073-a7a5-2b5ca9e633bd}"
         echo -e "  ${YELLOW}No DevOps Agent Space auto-detected via CLI.${NC}"
         read -rp "Enter your AWS DevOps Agent Space Name or ID [${DEFAULT_SPACE}]: " INPUT_SPACE
         CHOSEN_SPACE="${INPUT_SPACE:-$DEFAULT_SPACE}"
         AGENT_SPACE_ID=$(resolve_space_id "$CHOSEN_SPACE")
-        echo -e "  ${GREEN}✓ Configured Agent Space ID: ${BOLD}${AGENT_SPACE_ID}${NC}"
+        echo -e "  ${GREEN}[OK] Configured Agent Space ID: ${BOLD}${AGENT_SPACE_ID}${NC}"
     fi
 fi
 
@@ -289,10 +289,10 @@ fi
 
 if [ "$INBOUND_MODE" = "native" ]; then
     DEPLOY_WEBHOOK_RECEIVER="false"
-    echo -e "  ${GREEN}✓ Option 1 selected: AWS DevOps Agent Built-In Webhook + Jira Automation (no public Lambda URL).${NC}"
+    echo -e "  ${GREEN}[OK] Option 1 selected: AWS DevOps Agent Built-In Webhook + Jira Automation (no public Lambda URL).${NC}"
 else
     DEPLOY_WEBHOOK_RECEIVER="true"
-    echo -e "  ${GREEN}✓ Option 2 selected: Lambda Webhook Receiver + Jira System Webhook.${NC}"
+    echo -e "  ${GREEN}[OK] Option 2 selected: Lambda Webhook Receiver + Jira System Webhook.${NC}"
 fi
 
 # ------------------------------------------------------------------------------
@@ -302,15 +302,15 @@ echo -e "\n${BLUE}==> [3/6] Configuring Atlassian Jira Cloud Connection...${NC}"
 
 # Select Jira Space Template: Kanban vs Jira Service Management (Incident response)
 echo -e "\n  ${CYAN}Select your Jira Space Template:${NC}"
-echo -e "    ${BOLD}1) Jira Software — Kanban${NC} (Fastest setup)"
+echo -e "    ${BOLD}1) Jira Software (Kanban)${NC} - Fastest setup"
 echo -e "       - Uses standard Jira Software board (To Do -> In Progress -> Done)."
 echo -e "       - Uses Task/Bug work types and standard comments."
 echo -e "       - Triggers via 'aws-devops-agent' label or '/investigate' comment."
 echo -e ""
-echo -e "    ${BOLD}2) Jira Service Management — Incident response${NC} (Dedicated SRE / ITSM)"
+echo -e "    ${BOLD}2) Jira Service Management (Incident response)${NC} - Dedicated SRE / ITSM"
 echo -e "       - Uses '[System] Incident' / 'Incident' work type and ITSM workflow (Investigating / Work in progress)."
 echo -e "       - Posts AWS findings & RCA as private Internal Notes (never sent to external customers)."
-echo -e "       - Auto-triggers on any new Incident — no manual labels required!\n"
+echo -e "       - Auto-triggers on any new Incident (no manual labels required).\n"
 
 if [ -n "$JIRA_SPACE_TYPE" ]; then
     JIRA_SPACE_TYPE=$(echo "$JIRA_SPACE_TYPE" | tr '[:upper:]' '[:lower:]')
@@ -338,11 +338,11 @@ else
 fi
 
 if [ "$JIRA_SPACE_TYPE" = "jsm" ]; then
-    echo -e "  ${GREEN}✓ Jira Service Management (Incident response) selected — internal responder notes enabled.${NC}"
+    echo -e "  ${GREEN}[OK] Jira Service Management (Incident response) selected. Internal responder notes enabled.${NC}"
     DEFAULT_PROJ_KEY="INC"
     DEFAULT_ITYPE="Incident"
 else
-    echo -e "  ${GREEN}✓ Jira Software (Kanban) selected — standard board workflow enabled.${NC}"
+    echo -e "  ${GREEN}[OK] Jira Software (Kanban) selected. Standard board workflow enabled.${NC}"
     DEFAULT_PROJ_KEY="KAN"
     DEFAULT_ITYPE="Task"
 fi
@@ -369,7 +369,7 @@ while [ "$JIRA_VALID" = false ]; do
         JIRA_URL=$(echo "$JIRA_URL" | sed 's:/*$::')
     else
         echo -e "${YELLOW}Note: You will need a Jira Cloud API token from:${NC}"
-        echo -e "👉 ${CYAN}https://id.atlassian.com/manage-profile/security/api-tokens${NC}\n"
+        echo -e "  -> ${CYAN}https://id.atlassian.com/manage-profile/security/api-tokens${NC}\n"
 
         DEFAULT_URL="${JIRA_URL:-https://myorg.atlassian.net}"
         read -rp "Jira Base URL (e.g. https://myorg.atlassian.net) [${JIRA_URL}]: " INPUT_URL
@@ -404,12 +404,12 @@ while [ "$JIRA_VALID" = false ]; do
 
     if [ "$HTTP_CODE" -eq 200 ]; then
         DISPLAY_NAME=$(echo "$HTTP_BODY" | jq -r '.displayName // .name // "User"' 2>/dev/null || echo "User")
-        echo -e "  ${GREEN}✓ Successfully authenticated as Jira user: ${BOLD}${DISPLAY_NAME}${NC}"
+        echo -e "  ${GREEN}[OK] Successfully authenticated as Jira user: ${BOLD}${DISPLAY_NAME}${NC}"
 
         # Verify Project exists and auto-discover available issue types
         PROJ_JSON=$(curl -s -L --connect-timeout 15 -u "${JIRA_EMAIL}:${JIRA_TOKEN}" -H "Accept: application/json" "${JIRA_URL}/rest/api/3/project/${JIRA_PROJECT}")
         if echo "$PROJ_JSON" | jq -e '.key' &>/dev/null; then
-            echo -e "  ${GREEN}✓ Project '${JIRA_PROJECT}' exists and is accessible.${NC}"
+            echo -e "  ${GREEN}[OK] Project '${JIRA_PROJECT}' exists and is accessible.${NC}"
             
             # Auto-detect available standard non-subtask issue types (preserving names with spaces like '[System] Incident')
             AVAILABLE_TYPES_DISPLAY=$(echo "$PROJ_JSON" | jq -r '[.issueTypes[]? | select(.subtask==false) | .name] | join(", ")' 2>/dev/null || echo "")
@@ -440,7 +440,7 @@ while [ "$JIRA_VALID" = false ]; do
             ' 2>/dev/null | head -n 1)
 
             if [ -n "$RESOLVED_ISSUE_TYPE" ] && [ "$RESOLVED_ISSUE_TYPE" != "$JIRA_ISSUE_TYPE" ]; then
-                echo -e "  ${GREEN}✓ Auto-resolved issue type '${JIRA_ISSUE_TYPE}' -> '${RESOLVED_ISSUE_TYPE}'.${NC}"
+                echo -e "  ${GREEN}[OK] Auto-resolved issue type '${JIRA_ISSUE_TYPE}' -> '${RESOLVED_ISSUE_TYPE}'.${NC}"
                 JIRA_ISSUE_TYPE="$RESOLVED_ISSUE_TYPE"
             fi
             JIRA_VALID=true
@@ -510,7 +510,7 @@ if aws secretsmanager describe-secret --secret-id "$SECRET_NAME" --region "$TARG
         --secret-id "$SECRET_NAME" \
         --secret-string "$SECRET_PAYLOAD" \
         --region "$TARGET_REGION" > /dev/null
-    echo -e "  ${GREEN}✓ Secret updated successfully.${NC}"
+    echo -e "  ${GREEN}[OK] Secret updated successfully.${NC}"
 else
     echo -e "  Creating new secret '${SECRET_NAME}'..."
     aws secretsmanager create-secret \
@@ -518,7 +518,7 @@ else
         --description "Jira Cloud credentials for AWS DevOps Agent EventBridge Integration" \
         --secret-string "$SECRET_PAYLOAD" \
         --region "$TARGET_REGION" > /dev/null
-    echo -e "  ${GREEN}✓ Secret created successfully.${NC}"
+    echo -e "  ${GREEN}[OK] Secret created successfully.${NC}"
 fi
 
 # ------------------------------------------------------------------------------
@@ -547,7 +547,7 @@ aws cloudformation deploy \
     --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM \
     --region "$TARGET_REGION"
 
-echo -e "  ${GREEN}✓ CloudFormation resources provisioned.${NC}"
+echo -e "  ${GREEN}[OK] CloudFormation resources provisioned.${NC}"
 
 # Upload packaged Lambda code
 LAMBDA_FUNCTION_NAME="${STACK_NAME}-EventHandler"
@@ -579,7 +579,7 @@ else
 fi
 
 rm -f "$TEMP_ZIP"
-echo -e "  ${GREEN}✓ Lambda function(s) updated and active.${NC}"
+echo -e "  ${GREEN}[OK] Lambda function(s) updated and active.${NC}"
 
 # Fetch stack outputs
 WEBHOOK_URL=""
@@ -644,7 +644,7 @@ if [ "$TEST_CHOICE" = "1" ]; then
     REAL_TASK_ID=$(echo "$TASK_OUTPUT" | jq -r '.taskId // .task.taskId // empty' 2>/dev/null || echo "")
 
     if [ -n "$REAL_TASK_ID" ]; then
-        echo -e "  ${GREEN}✓ Real DevOps Agent Investigation Task Created!${NC}"
+        echo -e "  ${GREEN}[OK] Real DevOps Agent Investigation Task Created!${NC}"
         echo -e "  DevOps Task ID: ${BOLD}${REAL_TASK_ID}${NC}"
         echo -e "\n  ${CYAN}What is happening right now in AWS:${NC}"
         echo -e "  1. AWS DevOps Agent has autonomously started analyzing your AWS infrastructure."
@@ -740,7 +740,7 @@ elif [ "$TEST_CHOICE" = "2" ]; then
     NEW_ISSUE_KEY=$(echo "$JIRA_BODY" | jq -r '.key // empty' 2>/dev/null || echo "")
 
     if [ "$JIRA_CODE" = "201" ] && [ -n "$NEW_ISSUE_KEY" ]; then
-        echo -e "  ${GREEN}✓ Live Incident Created in Jira: ${BOLD}${NEW_ISSUE_KEY}${NC}"
+        echo -e "  ${GREEN}[OK] Live Incident Created in Jira: ${BOLD}${NEW_ISSUE_KEY}${NC}"
         echo -e "  Direct Ticket Link: ${BLUE}${BOLD}${JIRA_URL}/browse/${NEW_ISSUE_KEY}${NC}"
 
         if [ "$DEPLOY_WEBHOOK_RECEIVER" = "true" ] && [ -n "$WEBHOOK_URL" ] && [ "$WEBHOOK_URL" != "None" ]; then
@@ -779,7 +779,7 @@ elif [ "$TEST_CHOICE" = "2" ]; then
             TRIGGERED_TASK=$(echo "$WEBHOOK_RESP" | jq -r '.taskId // empty' 2>/dev/null || echo "")
 
             if [ -n "$TRIGGERED_TASK" ]; then
-                echo -e "  ${GREEN}✓ Secured Webhook successfully triggered AWS DevOps Agent!${NC}"
+                echo -e "  ${GREEN}[OK] Secured Webhook successfully triggered AWS DevOps Agent!${NC}"
                 echo -e "  Initiated DevOps Agent Task ID: ${BOLD}${TRIGGERED_TASK}${NC}"
                 echo -e "  DevOps Agent has acknowledged and replied to Jira issue ${BOLD}${NEW_ISSUE_KEY}${NC}."
 
@@ -832,7 +832,7 @@ if [ "$INBOUND_MODE" = "native" ]; then
     echo -e "  2. Choose 'API Key (Bearer Token)' authentication and copy the Webhook URL and API Key."
     echo -e "  3. In Jira, go to Project settings > Automation (or Settings > System > Global automation) > Create rule."
     if [ "$JIRA_SPACE_TYPE" = "jsm" ]; then
-        echo -e "  4. Trigger: 'Work item created' (Condition: Work type equals '[System] Incident' or 'Incident' — no label required!)."
+        echo -e "  4. Trigger: 'Work item created' (Condition: Work type equals '[System] Incident' or 'Incident', no label required)."
     else
         echo -e "  4. Trigger: 'Work item created' (Condition: Labels contains any of 'aws-devops-agent', 'incident', 'alert')."
     fi
@@ -848,7 +848,7 @@ elif [ -n "$WEBHOOK_URL" ] && [ "$WEBHOOK_URL" != "None" ]; then
     echo -e "  Secured Webhook URL:    ${BOLD}${SECURED_WEBHOOK_URL}${NC}"
     echo -e "  Shared Secret Token:    ${BOLD}${WEBHOOK_SECRET_TOKEN}${NC}"
     echo -e "  To register in Jira:"
-    echo -e "  1. In Jira, navigate to Settings (gear ⚙️) > System > Webhooks."
+    echo -e "  1. In Jira, navigate to Settings (gear icon) > System > Webhooks."
     echo -e "  2. Click '+ Create a Webhook' and paste the full Secured URL above (including '?token=...')."
     echo -e "  3. Leave the separate 'Secret' box blank, check 'Issue: created, updated' and 'Comment: created'."
     echo -e "  4. Scroll to the bottom and click 'Create'."

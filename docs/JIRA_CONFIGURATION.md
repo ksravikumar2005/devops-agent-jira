@@ -29,11 +29,11 @@ Ensure the Atlassian user account associated with the API token has sufficient p
 2. Click **Project settings** (in the left navigation sidebar).
 3. Select **Access** (in Team-managed projects) or **Permissions** (in Company-managed projects).
 4. Verify your user has at least **Member** or **Administrator** role with the following permissions:
-   - ✅ **Browse Projects**: View the project and verify existence.
-   - ✅ **Create Issues**: Open automated incident and investigation tickets.
-   - ✅ **Add Comments**: Post step-by-step telemetry updates and Root Cause Analysis (RCA) findings.
-   - ✅ **Edit Issues**: Update issue labels (e.g. `rca-completed`, `aws-us-east-1`).
-   - ✅ **Transition Issues**: Move tickets from *To Do* to *In Progress* / *Done*.
+   - **Browse Projects**: View the project and verify existence.
+   - **Create Issues**: Open automated incident and investigation tickets.
+   - **Add Comments**: Post step-by-step telemetry updates and Root Cause Analysis (RCA) findings.
+   - **Edit Issues**: Update issue labels (e.g. `rca-completed`, `aws-us-east-1`).
+   - **Transition Issues**: Move tickets from *To Do* to *In Progress* / *Done*.
 
 ---
 
@@ -41,20 +41,20 @@ Ensure the Atlassian user account associated with the API token has sufficient p
 
 During deployment (`setup-jira-integration.sh` or `--jira-space kanban|jsm`), pick whichever Jira space template matches your team:
 
-### A. Jira Software — `Kanban` (`--jira-space kanban`)
+### A. Jira Software: `Kanban` (`--jira-space kanban`)
 - **Best for**: Fastest setup on standard Jira Software (no Jira Service Management plan needed).
 - **Work types**: Uses **`Task`** or **`Bug`** (automatically detected).
 - **Comments**: Standard Jira comments visible to project members.
-- **Workflow**: Moves tickets from `To Do` → `In Progress` when analysis runs.
+- **Workflow**: Moves tickets from `To Do` -> `In Progress` when analysis runs.
 - **Triggering AWS**: Add the label `aws-devops-agent` (or `incident` / `alert`) or post a `/investigate` comment.
 - *(Optional)* To add a custom `Incident` type to a Kanban project: go to **Project settings > Issue types > + Add issue type**, name it `Incident`, and click **Create**.
 
-### B. Jira Service Management — `Incident response` (`--jira-space jsm`)
+### B. Jira Service Management: `Incident response` (`--jira-space jsm`)
 - **Best for**: Dedicated SRE and ITSM incident workflows.
-- **Work types**: Built-in **`[System] Incident`** (or **`Incident`**) and **`[System] Problem`** — automatically resolved when you press Enter for `Incident` during setup.
+- **Work types**: Built-in **`[System] Incident`** (or **`Incident`**) and **`[System] Problem`**, automatically resolved when you press Enter for `Incident` during setup.
 - **Private Internal Notes**: All AWS DevOps Agent updates and Root Cause Analysis (RCA) panels are posted with `sd.public.comment` (`internal: true`), keeping AWS account IDs, ARNs, and logs private to your SRE/on-call responders and hidden from external customers.
 - **Workflow**: Automatically transitions incidents to **`Investigating`** or **`Work in progress`**, while leaving final **`Resolved`** / **`Closed`** approval to human responders.
-- **Triggering AWS**: Creating any `[System] Incident` or `Incident` automatically qualifies — no manual labels required!
+- **Triggering AWS**: Creating any `[System] Incident` or `Incident` automatically qualifies, with no manual labels required.
 
 ---
 
@@ -91,12 +91,12 @@ This option requires **no public AWS Lambda URL**, uses native AWS DevOps Agent 
 4. Select **API Key (Bearer Token)** authentication and copy both the **Webhook URL** and **API Key**.
 
 #### Step 5.2A: Create a Jira Automation Rule ("Send web request")
-1. In Jira, open your project (`KAN` or `INC`) and go to **Project settings > Automation** *(or **Settings ⚙️ > System > Global automation**)*.
+1. In Jira, open your project (`KAN` or `INC`) and go to **Project settings > Automation** *(or **Settings > System > Global automation**)*.
 2. Click **Create rule**.
 3. **Trigger**: Choose **Work item created** *(or **Issue created**)*.
 4. **Condition** *(choose based on your Jira Space Template)*:
    - **Kanban**: `Labels` **contains any of** `aws-devops-agent`, `incident`, `alert`.
-   - **Jira Service Management (`Incident response`)**: `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)* — no manual label needed!
+   - **Jira Service Management (`Incident response`)**: `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)*, with no manual label needed.
    - *(Optional for both)* Add `Labels` **does not contain** `automated-investigation` so tickets created by AWS DevOps Agent do not re-trigger the rule.
 5. **Action**: Add **Send web request**:
    - **Web request URL**: Paste your **AWS DevOps Agent Space Webhook URL**.
@@ -154,7 +154,7 @@ echo "Secured Webhook URL: ${WEBHOOK_URL}?token=${WEBHOOK_TOKEN}"
 *(Example: `https://3ra5eo6jjd5orsf4xvtwy6onbe0dvkyr.lambda-url.us-east-1.on.aws/?token=a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6`)*
 
 #### Step 5.2B: Register the Webhook in Jira
-1. In Jira, click the **Settings icon** (gear ⚙️ in the top right header).
+1. In Jira, click the **Settings icon** (gear icon in the top right header).
 2. Click **System**.
 3. In the left sidebar, scroll down to **Advanced** and click **Webhooks**.
 4. Click **+ Create a Webhook** (top right).
@@ -218,12 +218,12 @@ When engineers interact with or modify an existing Jira ticket, the webhook rece
 
 Create saved filters, queues, and dashboard gadgets for your space:
 
-### For Jira Software (Kanban — e.g. project `KAN`):
+### For Jira Software (Kanban, e.g. project `KAN`):
 ```jql
 project = "KAN" AND labels = "aws-devops-agent" AND statusCategory != Done ORDER BY created DESC
 ```
 
-### For Jira Service Management (Incident response — e.g. project `INC`):
+### For Jira Service Management (Incident response, e.g. project `INC`):
 ```jql
 project = "INC" AND issuetype in ("[System] Incident", "Incident") AND statusCategory != Done ORDER BY priority DESC, created DESC
 ```

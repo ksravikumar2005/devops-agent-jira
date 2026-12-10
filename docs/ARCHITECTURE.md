@@ -8,39 +8,39 @@ This document details the architectural design, event lifecycles, and data contr
 
 This solution operates as a bi-directional, closed-loop incident bridge with **two supported inbound trigger options**:
 
-1. **Inbound Trigger (Jira ➡️ AWS DevOps Agent)**:
-   - **Option 1 (Recommended — Built-In DevOps Agent Webhook + Jira Automation)**: Jira Automation ("Send web request") sends an authenticated `POST` request (`Authorization: Bearer <API_KEY>`) directly to the **AWS DevOps Agent Space Webhook**. No public AWS Lambda Function URL is provisioned.
+1. **Inbound Trigger (Jira -> AWS DevOps Agent)**:
+   - **Option 1 (Recommended: Built-In DevOps Agent Webhook + Jira Automation)**: Jira Automation ("Send web request") sends an authenticated `POST` request (`Authorization: Bearer <API_KEY>`) directly to the **AWS DevOps Agent Space Webhook**. No public AWS Lambda Function URL is provisioned.
    - **Option 2 (Lambda Webhook Receiver + Jira System Webhook)**: Jira System Webhooks send events to a `WebhookReceiver` Lambda Function URL protected by a 32-character shared secret token (`?token=...`), supporting `/investigate` comments, labels, and priority triggers.
-2. **Outbound Creation & Updates (AWS DevOps Agent ➡️ Jira)**: Whenever an investigation runs in AWS DevOps Agent, `EventHandler` receives native `aws.aidevops` events via EventBridge.
+2. **Outbound Creation & Updates (AWS DevOps Agent -> Jira)**: Whenever an investigation runs in AWS DevOps Agent, `EventHandler` receives native `aws.aidevops` events via EventBridge.
    - If the investigation came from Jira (Option 1 via `incidentId`/`[Jira KAN-X]` correlation, or Option 2 via DynamoDB pre-registration), `EventHandler` posts progress updates and the final Root Cause Analysis (RCA) directly onto that **existing** Jira ticket.
    - If the investigation came from a **non-Jira source** (CloudWatch Alarms, AWS Console, CLI, third-party monitoring), `EventHandler` automatically creates a new tracking ticket in Jira and streams all updates and RCA into it.
 
 ```text
-                                  ┌──────────────────────────────┐
-                                  │   Non-Jira Alert Sources     │
-                                  │ (CloudWatch, Console, CLI)   │
-                                  └──────────────┬───────────────┘
-                                                 │
-┌──────────────────────┐   Option 1: Jira Auto   │   (Bearer API Key)
-│                      ├─────────────────────────┼──────────────────────────────┐
-│ Atlassian Jira Cloud │                         ▼                              ▼
-│                      │   Option 2: Sys Hook ┌────────────────────────┐   ┌──────────────────────┐
-│                      ├─────────────────────►│ WebhookReceiver Lambda │──►│ AWS DevOps Agent     │
-│                      │  (/invest. + ?token) │ (Optional: Option 2)   │   │ Space (Built-in Hook)│
-│                      │◄─────────────────────┴────────────────────────┘   └──────────┬───────────┘
-│                      │                                                              │
-│                      │◄─────────────────────────────────────────────┐               │ aws.aidevops
-│                      │  Issue Created / Correlated, Logs, Final RCA │               ▼
-│                      │                                      ┌───────┴──────┐  ┌──────────────┐
-│                      │                                      │ EventHandler │◄─│ Amazon       │
-│                      │                                      │ Lambda       │  │ EventBridge  │
-│                      │                                      └───────┬──────┘  └──────────────┘
-│                      │                                              │
-│                      │                                              ▼
-│                      │                                      ┌──────────────┐
-│                      │                                      │ DynamoDB     │
-│                      │                                      │ State Table  │
-└──────────────────────┘                                      └──────────────┘
+                                  +------------------------------+
+                                  |   Non-Jira Alert Sources     |
+                                  | (CloudWatch, Console, CLI)   |
+                                  +--------------+---------------+
+                                                 |
++----------------------+   Option 1: Jira Auto   |   (Bearer API Key)
+|                      +-------------------------+------------------------------+
+| Atlassian Jira Cloud |                         v                              v
+|                      |   Option 2: Sys Hook +------------------------+   +----------------------+
+|                      +--------------------->| WebhookReceiver Lambda |-->| AWS DevOps Agent     |
+|                      |  (/invest. + ?token) | (Optional: Option 2)   |   | Space (Built-in Hook)|
+|                      |<---------------------+------------------------+   +----------+-----------+
+|                      |                                                              |
+|                      |<---------------------------------------------+               | aws.aidevops
+|                      |  Issue Created / Correlated, Logs, Final RCA |               v
+|                      |                                      +-------+------+  +--------------+
+|                      |                                      | EventHandler |<-| Amazon       |
+|                      |                                      | Lambda       |  | EventBridge  |
+|                      |                                      +-------+------+  +--------------+
+|                      |                                              |
+|                      |                                              v
+|                      |                                      +--------------+
+|                      |                                      | DynamoDB     |
+|                      |                                      | State Table  |
++----------------------+                                      +--------------+
 ```
 
 ### Synergy with Atlassian Remote MCP Server (`https://mcp.atlassian.com/v2/mcp`)
@@ -150,7 +150,7 @@ Emitted when diagnostic analysis finishes and Root Cause Analysis (RCA) is synth
 
 **Lambda Behavior**:
 1. Queries DynamoDB for `jiraIssueKey` (with fallback correlation if triggered via Option 1 native webhook).
-2. Builds structured ADF comment containing Success Panel, Findings, Affected Resources, and Action Items — automatically marked as an **Internal Note** (`sd.public.comment = internal`) when `jira_space_type` is `jsm`, or posted as a standard comment when `jira_space_type` is `kanban`.
+2. Builds structured ADF comment containing Success Panel, Findings, Affected Resources, and Action Items. Comments are automatically marked as an **Internal Note** (`sd.public.comment = internal`) when `jira_space_type` is `jsm`, or posted as a standard comment when `jira_space_type` is `kanban`.
 3. Adds labels `rca-completed` and `aws-aidevops-analyzed`.
 4. Transitions the ticket to the first matching active review state (`Work in progress` / `In Progress` / `Under Review` / `Investigating`), leaving final `Done` / `Resolved` / `Closed` approval to human responders.
 5. Updates DynamoDB status to `COMPLETED`.
@@ -181,15 +181,15 @@ To operate safely at scale without creating duplicate tickets or infinite event 
 
 ```mermaid
 flowchart TD
-    subgraph Outbound["1. Outbound: EventBridge ➔ Jira"]
+    subgraph Outbound["1. Outbound: EventBridge -> Jira"]
         E1[EventBridge 'Investigation Created' Arrives] --> D1{Is taskId in DynamoDB?}
         D1 -- Yes: Already Mapped --> S1[Exit: Skip Duplicate Issue Creation]
         D1 -- No --> N1{Originating Jira key found in incidentId / title?}
-        N1 -- Yes: Option 1 Native Webhook --> L1[Verify key in Jira, comment Ack & save taskId ↔ KAN-X]
-        N1 -- No: Non-Jira Source --> C1[Create New Jira Ticket KAN-X & save taskId ↔ KAN-X]
+        N1 -- Yes: Option 1 Native Webhook --> L1[Verify key in Jira, comment Ack & save taskId <-> KAN-X]
+        N1 -- No: Non-Jira Source --> C1[Create New Jira Ticket KAN-X & save taskId <-> KAN-X]
     end
 
-    subgraph Inbound["2. Inbound Option 2: Jira System Webhook ➔ Lambda"]
+    subgraph Inbound["2. Inbound Option 2: Jira System Webhook -> Lambda"]
         J1[Jira Webhook 'issue_updated' Arrives] --> D2{Is JIRA#KAN-X active in DynamoDB?}
         D2 -- Yes & no /investigate command --> S2[Exit: Ignore Routine Field Edit]
         D2 -- No or explicit /investigate --> C2[Launch Investigation Task & save JIRA#KAN-X]
@@ -215,8 +215,8 @@ When an investigation finishes, EventBridge delivers `Investigation Completed`.
 
 ### 3. Native Webhook Correlation Guard (Option 1)
 When Jira Automation sends an incident directly to **AWS DevOps Agent's Built-In Webhook**, there is no intermediate Lambda to write DynamoDB state ahead of time.
-* **Mechanism**: Jira Automation populates `incidentId: "{{issue.key}}"` and `title: "[Jira {{issue.key}}] ..."`. When `EventHandler` receives `Investigation Created`, it inspects the event payload (and calls `get_backlog_task` if needed), verifies the Jira key exists via `GET /rest/api/3/issue/{key}`, posts an acknowledgment comment on that ticket, and saves `taskId ↔ issue_key` in DynamoDB.
-* **Guard**: All subsequent progress updates and the final RCA are posted directly onto the originating Jira ticket—zero duplicates are created.
+* **Mechanism**: Jira Automation populates `incidentId: "{{issue.key}}"` and `title: "[Jira {{issue.key}}] ..."`. When `EventHandler` receives `Investigation Created`, it inspects the event payload (and calls `get_backlog_task` if needed), verifies the Jira key exists via `GET /rest/api/3/issue/{key}`, posts an acknowledgment comment on that ticket, and saves `taskId <-> issue_key` in DynamoDB.
+* **Guard**: All subsequent progress updates and the final RCA are posted directly onto the originating Jira ticket, so no duplicates are created.
 
 ### 4. Inbound Jira Update Deduplication (Option 2)
 In Jira, engineers frequently edit tickets (re-assigning teammates, changing priority, moving cards across columns, or writing standard comments). Each action sends a `jira:issue_updated` webhook event.

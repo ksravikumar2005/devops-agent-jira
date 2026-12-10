@@ -517,7 +517,7 @@ def fetch_investigation_details(
                             results["root_cause"] = text
                     # Collect findings
                     if len(text) > 20 and not any(text in f for f in results["findings"]):
-                        results["findings"].append(f"• [{rtype}] {text[:600]}")
+                        results["findings"].append(f"[{rtype}] {text[:600]}")
         except Exception as e:
             logger.warning(f"Error calling list_journal_records for execution {active_exec_id}: {e}")
 
