@@ -446,6 +446,12 @@ while [ "$JIRA_VALID" = false ]; do
             JIRA_VALID=true
         else
             echo -e "  ${YELLOW}[WARNING] Connected to Jira, but Project '${JIRA_PROJECT}' could not be loaded.${NC}"
+            ALL_PROJS_JSON=$(curl -s -L --connect-timeout 15 -u "${JIRA_EMAIL}:${JIRA_TOKEN}" -H "Accept: application/json" "${JIRA_URL}/rest/api/3/project" 2>/dev/null || echo "[]")
+            PROJ_COUNT=$(echo "$ALL_PROJS_JSON" | jq 'if type=="array" then length else 0 end' 2>/dev/null || echo "0")
+            if [ "$PROJ_COUNT" -gt 0 ] 2>/dev/null; then
+                echo -e "  ${CYAN}Available Jira Projects in your site:${NC}"
+                echo "$ALL_PROJS_JSON" | jq -r '.[] | "    - \(.key)  (\(.name) - \(.projectTypeKey))"' 2>/dev/null || true
+            fi
             if [ "$NON_INTERACTIVE" = true ]; then
                 JIRA_VALID=true
             else
