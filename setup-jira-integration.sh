@@ -304,10 +304,21 @@ DEVOPS_AGENT_WEBHOOK_URL="${DEVOPS_AGENT_WEBHOOK_URL:-$EXISTING_DA_WEBHOOK_URL}"
 DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE:-$EXISTING_DA_WEBHOOK_AUTH}"
 DEVOPS_AGENT_WEBHOOK_SECRET="${DEVOPS_AGENT_WEBHOOK_SECRET:-$EXISTING_DA_WEBHOOK_SECRET}"
 
-echo -e "\n  ${CYAN}Configure AWS DevOps Agent Built-In Webhook (Capabilities > Webhooks):${NC}"
-echo -e "  Find this in AWS Console: AWS DevOps Agent > Agent Space (${AGENT_SPACE_ID}) > Capabilities > Webhooks."
+echo -e "\n  ${CYAN}Configure AWS DevOps Agent Built-In Webhook (Mandatory Prerequisite):${NC}"
+echo -e "  Create/copy this in AWS Console: AWS DevOps Agent > Agent Space (${AGENT_SPACE_ID}) > Capabilities > Webhooks."
 
 if [ "$NON_INTERACTIVE" = true ]; then
+    if [ -z "$DEVOPS_AGENT_WEBHOOK_URL" ] || [ -z "$DEVOPS_AGENT_WEBHOOK_SECRET" ]; then
+        echo -e "${RED}[ERROR] Non-interactive mode requires DEVOPS_AGENT_WEBHOOK_URL and DEVOPS_AGENT_WEBHOOK_SECRET.${NC}"
+        echo -e "Missing mandatory prerequisite variables:"
+        [ -z "$DEVOPS_AGENT_WEBHOOK_URL" ] && echo "  - DEVOPS_AGENT_WEBHOOK_URL (from AWS DevOps Agent > Agent Space > Capabilities > Webhooks)"
+        [ -z "$DEVOPS_AGENT_WEBHOOK_SECRET" ] && echo "  - DEVOPS_AGENT_WEBHOOK_SECRET (your HMAC shared secret or Bearer API Key)"
+        exit 1
+    fi
+    if [[ ! "$DEVOPS_AGENT_WEBHOOK_URL" =~ ^https:// ]]; then
+        echo -e "${RED}[ERROR] DEVOPS_AGENT_WEBHOOK_URL must start with https://${NC}"
+        exit 1
+    fi
     if [ -z "$DEVOPS_AGENT_WEBHOOK_AUTH_TYPE" ]; then
         if [ "$INBOUND_MODE" = "native" ]; then
             DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="api_key"
@@ -315,52 +326,64 @@ if [ "$NON_INTERACTIVE" = true ]; then
             DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="hmac"
         fi
     fi
+    if [ "$DEVOPS_AGENT_WEBHOOK_AUTH_TYPE" = "hmac" ] && [ "$INBOUND_MODE" = "native" ]; then
+        echo -e "  ${YELLOW}Notice: HMAC-SHA256 requires the Option 2 Lambda bridge. Switching INBOUND_MODE to 'lambda'.${NC}"
+        INBOUND_MODE="lambda"
+    fi
 else
-    read -rp "AWS DevOps Agent Webhook URL (leave blank to skip/configure later) [${DEVOPS_AGENT_WEBHOOK_URL}]: " INPUT_DA_URL
-    DEVOPS_AGENT_WEBHOOK_URL="${INPUT_DA_URL:-$DEVOPS_AGENT_WEBHOOK_URL}"
+    while true; do
+        read -rp "AWS DevOps Agent Webhook URL (required, https://...) [${DEVOPS_AGENT_WEBHOOK_URL}]: " INPUT_DA_URL
+        DEVOPS_AGENT_WEBHOOK_URL="${INPUT_DA_URL:-$DEVOPS_AGENT_WEBHOOK_URL}"
+        if [[ "$DEVOPS_AGENT_WEBHOOK_URL" =~ ^https:// ]]; then
+            break
+        fi
+        echo -e "  ${RED}[REQUIRED] Please enter a valid https:// AWS DevOps Agent Webhook URL from Capabilities > Webhooks.${NC}"
+        DEVOPS_AGENT_WEBHOOK_URL=""
+    done
 
-    if [ -n "$DEVOPS_AGENT_WEBHOOK_URL" ]; then
+    if [ "$INBOUND_MODE" = "native" ]; then
+        DEFAULT_AUTH_CHOICE="2"
+    else
+        DEFAULT_AUTH_CHOICE="1"
+    fi
+    if [ "$DEVOPS_AGENT_WEBHOOK_AUTH_TYPE" = "hmac" ]; then
+        DEFAULT_AUTH_CHOICE="1"
+    elif [ "$DEVOPS_AGENT_WEBHOOK_AUTH_TYPE" = "api_key" ]; then
+        DEFAULT_AUTH_CHOICE="2"
+    fi
+
+    echo -e "  Select DevOps Agent Webhook Authentication Type:"
+    echo -e "    ${BOLD}1) HMAC-SHA256${NC} (x-amzn-event-timestamp + x-amzn-event-signature headers; requires Option 2 Lambda bridge)"
+    echo -e "    ${BOLD}2) API Key${NC} (Authorization: Bearer <token>; works with both Option 1 Jira Automation and Option 2 Lambda bridge)"
+    read -rp "Select webhook auth type [1=HMAC / 2=API Key] (default: ${DEFAULT_AUTH_CHOICE}): " AUTH_CHOICE
+    AUTH_CHOICE="${AUTH_CHOICE:-$DEFAULT_AUTH_CHOICE}"
+
+    if [ "$AUTH_CHOICE" = "1" ]; then
+        DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="hmac"
         if [ "$INBOUND_MODE" = "native" ]; then
-            DEFAULT_AUTH_CHOICE="2"
-        else
-            DEFAULT_AUTH_CHOICE="1"
+            echo -e "  ${YELLOW}Notice: Jira Automation cannot compute HMAC-SHA256 signatures directly.${NC}"
+            echo -e "  ${GREEN}[OK] Switching to Option 2 (Lambda Bridge) so Lambda signs Jira payloads with HMAC-SHA256 for AWS DevOps Agent.${NC}"
+            INBOUND_MODE="lambda"
         fi
-        if [ "$DEVOPS_AGENT_WEBHOOK_AUTH_TYPE" = "hmac" ]; then
-            DEFAULT_AUTH_CHOICE="1"
-        elif [ "$DEVOPS_AGENT_WEBHOOK_AUTH_TYPE" = "api_key" ]; then
-            DEFAULT_AUTH_CHOICE="2"
-        fi
+    else
+        DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="api_key"
+    fi
 
-        echo -e "  Select DevOps Agent Webhook Authentication Type:"
-        echo -e "    ${BOLD}1) HMAC-SHA256${NC} (x-amzn-event-timestamp + x-amzn-event-signature headers; requires Option 2 Lambda bridge)"
-        echo -e "    ${BOLD}2) API Key${NC} (Authorization: Bearer <token>; works with both Option 1 Jira Automation and Option 2 Lambda bridge)"
-        read -rp "Select webhook auth type [1=HMAC / 2=API Key] (default: ${DEFAULT_AUTH_CHOICE}): " AUTH_CHOICE
-        AUTH_CHOICE="${AUTH_CHOICE:-$DEFAULT_AUTH_CHOICE}"
-
-        if [ "$AUTH_CHOICE" = "1" ]; then
-            DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="hmac"
-            if [ "$INBOUND_MODE" = "native" ]; then
-                echo -e "  ${YELLOW}Notice: Jira Automation cannot compute HMAC-SHA256 signatures directly.${NC}"
-                echo -e "  ${GREEN}[OK] Switching to Option 2 (Lambda Bridge) so Lambda signs Jira payloads with HMAC-SHA256 for AWS DevOps Agent.${NC}"
-                INBOUND_MODE="lambda"
-            fi
-        else
-            DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="api_key"
-        fi
-
+    while true; do
         if [ -n "$DEVOPS_AGENT_WEBHOOK_SECRET" ]; then
             read -s -rp "DevOps Agent Webhook ${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE^^} Secret/Key [press Enter to keep existing]: " INPUT_DA_SECRET
             echo ""
             DEVOPS_AGENT_WEBHOOK_SECRET="${INPUT_DA_SECRET:-$DEVOPS_AGENT_WEBHOOK_SECRET}"
         else
-            read -s -rp "DevOps Agent Webhook ${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE^^} Secret/Key: " DEVOPS_AGENT_WEBHOOK_SECRET
+            read -s -rp "DevOps Agent Webhook ${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE^^} Secret/Key (required): " DEVOPS_AGENT_WEBHOOK_SECRET
             echo ""
         fi
-        echo -e "  ${GREEN}[OK] Configured AWS DevOps Agent Webhook (Auth: ${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE}).${NC}"
-    else
-        DEVOPS_AGENT_WEBHOOK_AUTH_TYPE="${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE:-api_key}"
-        echo -e "  ${YELLOW}Notice: No DevOps Agent Webhook URL entered now. You can add it later in Secrets Manager (${SECRET_NAME}).${NC}"
-    fi
+        if [ -n "$DEVOPS_AGENT_WEBHOOK_SECRET" ]; then
+            break
+        fi
+        echo -e "  ${RED}[REQUIRED] A DevOps Agent Webhook ${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE^^} Secret/Key is required before continuing.${NC}"
+    done
+    echo -e "  ${GREEN}[OK] Configured AWS DevOps Agent Webhook (Auth: ${DEVOPS_AGENT_WEBHOOK_AUTH_TYPE}).${NC}"
 fi
 
 # Normalize auth type value

@@ -54,7 +54,7 @@ flowchart LR
 | Step | Action | Description |
 | :--- | :--- | :--- |
 | **1** | **Set Up Atlassian Jira Cloud** | Sign up/sign in, note your target Project Key (`KAN`), and generate a standard API token from Atlassian Security. |
-| **2** | **Set Up AWS DevOps Agent** | Create or locate your Agent Space in the AWS Console (`us-east-1`), noting either your Space Name or Space ID. |
+| **2** | **Set Up AWS DevOps Agent & Built-In Webhook** | Create or locate your Agent Space in the AWS Console (`us-east-1`), then create a Built-In Webhook under **Capabilities > Webhooks** and save the **Webhook URL** and **HMAC Secret or API Key** (mandatory prerequisite). |
 | **3** | **Deploy via AWS CloudShell** | Clone this repository in CloudShell and run `bash cloudshell-setup.sh`. Choose **Option 1** (DevOps Agent built-in webhook) or **Option 2** (Lambda Webhook Receiver). |
 | **4** | **Connect Jira Inbound Trigger** | **Option 1**: Create a Jira Automation rule pointing to your AWS DevOps Agent Space Webhook.<br/>**Option 2**: Paste the Secured Lambda Webhook URL (`?token=...`) into Jira **Settings > System > Webhooks**. |
 | **5** | **Verify & Test Bi-Directional Flow** | Run Scenario 1 (DevOps Agent -> Jira) and Scenario 2 (Jira -> DevOps Agent) to confirm ticket creation, status updates, and RCA comments. |
@@ -227,6 +227,7 @@ Before deploying this integration, ensure your environment meets the following b
 | **AWS Account** | Standard / Organizations Member | Access to the AWS Management Console and CloudShell. |
 | **Target Region** | `us-east-1` (or supported region) | Region where your AWS DevOps Agent Space is active. |
 | **AWS DevOps Agent** | Active Agent Space | Configured Agent Space (`aspc-xxxx`) in your target AWS account. |
+| **DevOps Agent Webhook** | **Mandatory Prerequisite** | Built-in webhook created under **Agent Space > Capabilities > Webhooks** with its **Webhook URL** and **HMAC Secret** (for Option 2) or **API Key** (for Option 1 or Option 2). Required by the setup script. |
 | **IAM Permissions** | Administrator or Custom Policy | Deployment requires permissions to provision:<br>- `cloudformation:*`<br>- `lambda:*` (including Function URLs)<br>- `dynamodb:*`<br>- `events:*` (EventBridge Rules & Bus PutEvents)<br>- `secretsmanager:*`<br>- `iam:CreateRole`, `iam:PutRolePolicy`, `iam:PassRole` |
 | **Shell Environment** | **AWS CloudShell** *(Recommended)* | Native CloudShell comes pre-configured with AWS CLI v2, `jq`, `zip`, Python 3, and authenticated session credentials. |
 
@@ -360,7 +361,16 @@ Follow the five sequenced steps below to configure, deploy, secure, and verify t
    > </p>
    > *(The setup script supports entering either the Space Name or the Space ID and automatically resolves names to the underlying ID).*
 
-8. *(Optional)* Under **Capability Providers**, you can enable the **Atlassian Remote MCP Server** (`https://mcp.atlassian.com/v2/mcp`) so the agent's AI reasoning loop can query Jira and Confluence runbooks during investigations.
+8. **Create the Built-In Webhook in AWS DevOps Agent (Mandatory Prerequisite)**:
+   Before running Step 3 in CloudShell, create the inbound webhook inside your Agent Space:
+   - Open your Agent Space (e.g. `jira-integration`) and select the **Capabilities** tab.
+   - Scroll to **Webhooks** and click **Add webhook** (generic webhook).
+   - Choose your authentication type:
+     - **HMAC** (shared secret for HMAC-SHA256 `x-amzn-event-timestamp` and `x-amzn-event-signature` headers; requires Option 2 Lambda Bridge).
+     - **API Key** (Bearer token in `Authorization: Bearer <token>`; works with Option 1 Direct Jira Automation or Option 2 Lambda Bridge).
+   - Copy and save both the **Webhook URL** and the generated **HMAC Secret / API Key**. The CloudShell setup script requires both values before deployment.
+
+9. *(Optional)* Under **Capability Providers**, you can enable the **Atlassian Remote MCP Server** (`https://mcp.atlassian.com/v2/mcp`) so the agent's AI reasoning loop can query Jira and Confluence runbooks during investigations.
 
 ---
 

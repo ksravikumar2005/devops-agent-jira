@@ -76,6 +76,9 @@ When the AWS Lambda function creates a ticket via REST API v3, it sends:
 
 ## 5. Inbound Trigger Setup (Choose Option 1 or Option 2)
 
+> [!IMPORTANT]
+> **Mandatory Prerequisite**: Before configuring Jira or running the CloudShell deployment script, you must create a Built-In Webhook in **AWS DevOps Agent > Agent Space > Capabilities > Webhooks** and have its **Webhook URL** and **HMAC Secret or API Key** ready.
+
 To let engineers trigger AWS DevOps Agent investigations directly from Jira, configure **either** of the two supported inbound options:
 
 ---

@@ -17,6 +17,7 @@ Before beginning deployment, ensure you have the following:
   - Amazon EventBridge Rules (`events:*`)
   - AWS IAM Roles & Policies (`iam:*`)
 - [ ] **AWS DevOps Agent Space**: An active DevOps Agent Space in your region.
+- [ ] **AWS DevOps Agent Built-In Webhook (Mandatory)**: Created under **Agent Space > Capabilities > Webhooks** with both the **Webhook URL** and your **HMAC Secret** (for Option 2) or **API Key** (for Option 1 or Option 2) ready to enter during setup.
 - [ ] **Atlassian Jira Cloud Space**:
   - Admin or Agent access to Atlassian Jira Cloud.
   - Either a **Jira Software (Kanban)** space (e.g. `KAN`) **OR** a **Jira Service Management (Incident response)** space (e.g. `INC`, `OPS`, or `ITSM`), selectable during deploy time.
@@ -121,6 +122,13 @@ Before beginning deployment, ensure you have the following:
    >   <img src="images/aws-devops-agent-space-id.png" alt="AWS DevOps Agent Space ID Breadcrumb" width="650" />
    > </p>
    > *(The setup script supports entering either the Space Name or the Space ID and automatically resolves names to the underlying ID).*
+
+8. **Create the Built-In Webhook in AWS DevOps Agent (Mandatory Prerequisite)**:
+   Before running Step 3 in CloudShell, create the inbound webhook in your Agent Space:
+   - Open your Agent Space and click the **Capabilities** tab.
+   - Scroll to **Webhooks** and click **Add webhook** (generic webhook).
+   - Select **HMAC** (requires Option 2 Lambda Bridge to sign requests) or **API Key** (works with Option 1 Jira Automation or Option 2 Lambda Bridge).
+   - Copy and save both the **Webhook URL** and the **HMAC Secret / API Key**. The CloudShell wizard requires both values.
 
 ---
 
