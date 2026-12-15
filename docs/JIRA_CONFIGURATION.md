@@ -85,7 +85,8 @@ When `EventHandler` Lambda creates a ticket for non-Jira AWS alerts via REST API
 4. **Condition** *(choose based on your Jira Space Template)*:
    - **Kanban**: `Labels` **contains any of** `aws-ops-agent`, `incident`, `alert`.
    - **Jira Service Management (`Incident response`)**: `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)*, with no manual label needed.
-   - **Loop guard (both templates)**: Add `Labels` **does not contain** `automated-investigation` so tickets opened by AWS Ops Agent for CloudWatch/Console alerts do not re-trigger the automation rule.
+   - **Every new ticket in a project (for example a `SUP` service desk)**: `Project` **equals** `SUP`, with no label or work type condition. Use this when tickets arrive as portal requests (such as `[System] Service request`) and carry no labels. If a project has high ticket volume, narrow it with `Request Type` **equals** a specific request type to limit the number of investigations.
+   - **Loop guard (all options)**: Add `Labels` **does not contain** `automated-investigation` so tickets opened by AWS Ops Agent for CloudWatch/Console alerts do not re-trigger the automation rule.
 5. **Action**: Add **Send web request**:
    - **Web request URL**: Paste your **AWS Ops Agent Space Webhook URL** (`https://event-ai.<region>.api.aws/webhook/generic/<id>`).
    - **HTTP method**: `POST`
@@ -143,7 +144,31 @@ To notify AWS Ops Agent when an engineer resolves or closes a ticket:
 
 ---
 
-## 7. Useful Jira Filters, Queues & Dashboards (JQL)
+## 7. Let the Agent Create Jira Issues During an Investigation
+
+By default, only the `EventHandler` Lambda creates Jira issues, and only when an investigation starts from a non-Jira source. The agent itself does not create issues even if its Jira account has the Create Issues permission, because it is not told to and may not have a write tool. Three things are needed.
+
+1. **Register the Atlassian Remote MCP Server** as a Capability Provider in the Agent Space (`https://mcp.atlassian.com/v2/mcp`). Sign in with an Atlassian account that has **Create Issues** in the target project (see Section 2).
+2. **Allow the create-issue tool.** In the Capability Provider settings, make sure the tool that creates Jira work items is enabled and not limited to read-only tools. The tool name depends on the current Atlassian MCP release, so confirm it in the tool list shown in the console.
+3. **Tell the agent when to create issues.** Add this to the Agent Space custom instructions (or skill):
+
+   ```text
+   When an investigation finds a problem that needs follow-up work (a fix, a
+   configuration change, or a postmortem), create a Jira issue in project SUP
+   using the Atlassian tool. Set the summary to the finding, put the evidence and
+   recommended steps in the description, and add the label
+   automated-investigation. Add a link to the originating Jira ticket when there
+   is one. Do not create a duplicate if an open issue with the same summary
+   already exists.
+   ```
+
+   Replace `SUP` with your project key. The label `automated-investigation` keeps the loop guard in Section 5 working, so the new issue does not start another investigation.
+
+Check the result by starting an investigation that has a clear follow-up action, then confirm a new issue appears in the project. If none appears, look in the investigation journal for a tool permission error. Required fields on the create screen can also block creation (see Section 4).
+
+---
+
+## 8. Useful Jira Filters, Queues & Dashboards (JQL)
 
 ### For Jira Software (Kanban, e.g. project `ADK` or `KAN`):
 ```jql

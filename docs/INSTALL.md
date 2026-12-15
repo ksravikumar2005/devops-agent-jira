@@ -126,6 +126,7 @@ You will gather these 4 items in Steps 1 and 2 before running the CloudShell wiz
    - **Condition 1**:
      - **Kanban**: `Labels` **contains any of** `aws-ops-agent`, `incident`, `alert`.
      - **Incident response (JSM)**: `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)*, no label needed.
+     - **Every new ticket in a project (for example `SUP`)**: Use `Project` **equals** `SUP` and no label or type condition. Use this for service desk requests that are not Incidents.
    - **Condition 2 (Loop guard)**: `Labels` **does not contain** `automated-investigation`.
 4. **Action**: Select **Send web request**:
    - **Web request URL**: Your AWS Ops Agent Webhook URL (`https://event-ai.us-east-1.api.aws/webhook/generic/...`).
@@ -179,6 +180,7 @@ bash scripts/create-real-investigation.sh \
 | Symptom | Fix |
 | :--- | :--- |
 | Jira ticket did not trigger AWS | Open **Project settings > Automation > Audit log**. Verify the rule is turned on and your ticket matches the condition (`aws-ops-agent` label or `Incident` type). |
+| A `SUP` ticket did not start an investigation | The rule matched only a label or the `Incident` type. Change Condition 1 to `Project` equals `SUP`. |
 | Audit log shows `401` or `403` | Confirm the `Authorization` header starts with `Bearer ` (capital B + space) followed by your exact AWS Ops Agent API Key. |
 | Audit log shows `400 Bad Request` | Re-copy the exact JSON block from Step 4 with `.jsonEncode` and test using **Validate**. |
 | AWS finished investigating, no Jira comment | Run `aws logs tail "/aws/lambda/devops-agent-jira-integration-EventHandler" --region us-east-1 --since 30m` in CloudShell to inspect the exact error. |

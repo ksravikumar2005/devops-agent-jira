@@ -121,7 +121,7 @@ flowchart LR
    * Select **API Key** authentication *(do not select HMAC, because Jira Automation uses Bearer API Keys directly)*.
    * Copy both the **Webhook URL** (looks like `https://event-ai.us-east-1.api.aws/webhook/generic/...`) and the **API Key** onto your notepad.
 
-9. *(Optional)* Under **Capability Providers**, you can enable the **Atlassian Remote MCP Server** (`https://mcp.atlassian.com/v2/mcp`) so AWS Ops Agent can also search Confluence runbooks and Jira comments during investigations.
+9. *(Optional)* Under **Capability Providers**, you can enable the **Atlassian Remote MCP Server** (`https://mcp.atlassian.com/v2/mcp`) so AWS Ops Agent can also search Confluence runbooks and Jira comments during investigations. To let the agent also create Jira issues itself, follow [Section 7 of the Jira configuration guide](docs/JIRA_CONFIGURATION.md#7-let-the-agent-create-jira-issues-during-an-investigation).
 
 ---
 
@@ -160,6 +160,7 @@ This step tells Jira to send matching tickets straight to your AWS Ops Agent Web
    * **Condition 1** *(pick based on your Jira space)*:
      * **Kanban**: `Labels` **contains any of** `aws-ops-agent`
      * **Incident response (JSM)**: `Work Type` (or `Issue Type`) **equals** `[System] Incident` *(or `Incident`)*
+     * **Every new ticket in a project (for example a `SUP` service desk)**: Remove the label/type condition and add `Project` **equals** `SUP` instead. Use this when customers or staff create tickets through the portal as requests (not Incidents) and do not add labels.
    * **Condition 2 (Important loop prevention)**:
      * `Labels` **does not contain** `automated-investigation`
      *(This ensures tickets automatically created by AWS do not trigger another loop back to AWS.)*
@@ -223,6 +224,7 @@ Open your **AWS Ops Agent Dashboard** and your Jira board to watch the ticket ge
 | What Happened | Likely Cause | How to Fix It |
 | :--- | :--- | :--- |
 | **Created a Jira ticket, nothing happened in AWS** | Automation rule is turned off, or condition did not match | Open **Project settings > Automation > Audit log**. Confirm the rule is **Enabled** and your Kanban ticket has the `aws-ops-agent` label (or JSM ticket is type `Incident`). |
+| **A ticket in a project like `SUP` did not start an investigation** | The rule only matches the `aws-ops-agent` label or the `Incident` type, and the ticket has neither | Use the "Every new ticket in a project" condition in Step 4 (`Project` equals `SUP`), keep the `automated-investigation` loop guard, then check **Audit log** for the rule run. |
 | **Jira Audit log shows `401` or `403`** | Missing `Bearer ` prefix or wrong API Key | Edit the **Send web request** action. Make sure the `Authorization` header value starts with `Bearer ` (capital B + one space) followed by your exact AWS Ops Agent API Key. |
 | **Jira Audit log shows `400 Bad Request`** | Broken JSON payload | Re-copy the exact JSON block from Step 4 (make sure `.jsonEncode` is included on summary and description) and test with the **Validate** button. |
 | **Investigation finished in AWS, no comment in Jira** | Lambda error or wrong AWS region | Run `aws logs tail "/aws/lambda/devops-agent-jira-integration-EventHandler" --region us-east-1 --since 30m` in CloudShell to view the exact error message. |
